@@ -1,4 +1,4 @@
-"""Livetext P1 prototype. SR audio is decoded and transcribed in memory."""
+"""Livetext SR prototype. SR audio is decoded and transcribed in memory."""
 import base64
 import hmac
 import json
@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 import m3u8
@@ -22,6 +23,13 @@ SOURCES = (
     "https://ljud1-cdn.sr.se/lc/p1.m3u8",
     "https://sverigesradio.se/topsy/direkt/srapi/132.hls",
 )
+CHANNELS = {
+    "p1": SOURCES,
+    "p3": (
+        "https://ljud1-cdn.sr.se/lc/p3.m3u8",
+        "https://sverigesradio.se/topsy/direkt/srapi/164.hls",
+    ),
+}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -34,6 +42,7 @@ PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
 stop = threading.Event()
 worker = None
+active_channel = None
 status = "Stoppad"
 
 
@@ -120,8 +129,8 @@ def format_transcript(segments):
             continue
         if previous_end is not None:
             pause = round(segment.start - previous_end, 3)
-            sentence_end = words[-1].rstrip('"”»’\')]}').endswith((".", "!", "?"))
-            if pause >= 0.75 or (sentence_end and pause >= 0.3):
+            ending = words[-1].rstrip('"”»’\')]}')
+            if ending.endswith("?") or pause >= 0.75 or (ending.endswith((".", "!")) and pause >= 0.3):
                 paragraphs.append(" ".join(words))
                 words = []
         words.append(text)
@@ -131,7 +140,9 @@ def format_transcript(segments):
     return "\n\n".join(paragraphs)
 
 
-def transcribe():
+def transcribe(channel):
+    sources = CHANNELS[channel]
+    label = channel.upper()
     try:
         set_status("Laddar KB-Whisper …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
@@ -140,7 +151,7 @@ def transcribe():
         set_status("KB-Whisper kunde inte laddas. Se serverloggen.")
         return
     source_index = 0
-    media_url = SOURCES[source_index]
+    media_url = sources[source_index]
     start = None
     while not stop.is_set():
         try:
@@ -167,10 +178,10 @@ def transcribe():
                 continue
 
             with sqlite3.connect(DATABASE) as db:
-                exists = db.execute("SELECT 1 FROM blocks WHERE start = ?", (start,)).fetchone()
+                exists = db.execute("SELECT 1 FROM blocks WHERE channel = ? AND start = ?", (channel, start)).fetchone()
             if not exists:
                 began = time.monotonic()
-                set_status("Transkriberar P1 …")
+                set_status(f"Transkriberar {label} …")
                 samples = read_block(parts, start)
                 segments, _ = model.transcribe(
                     samples, language="sv", beam_size=1, vad_filter=True,
@@ -182,9 +193,9 @@ def transcribe():
                 elapsed = round(time.monotonic() - began, 1)
                 delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
                 with sqlite3.connect(DATABASE) as db:
-                    db.execute("INSERT OR IGNORE INTO blocks VALUES (?, ?, ?, ?)",
-                               (start, transcript, elapsed, delay))
-                set_status(f"P1 pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
+                    db.execute("INSERT OR IGNORE INTO blocks (channel, start, transcript, elapsed, delay) VALUES (?, ?, ?, ?, ?)",
+                               (channel, start, transcript, elapsed, delay))
+                set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
             start += BLOCK_SECONDS
         except UnusableBlock as error:
             logging.warning("%s", error)
@@ -193,10 +204,10 @@ def transcribe():
                 start += BLOCK_SECONDS
             stop.wait(2)
         except Exception:
-            logging.exception("P1-blocket kunde inte behandlas")
+            logging.exception("%s-blocket kunde inte behandlas", label)
             set_status("Tillfälligt fel. Försöker igen …")
-            source_index = (source_index + 1) % len(SOURCES)
-            media_url = SOURCES[source_index]
+            source_index = (source_index + 1) % len(sources)
+            media_url = sources[source_index]
             stop.wait(5)
     set_status("Stoppad")
 
@@ -225,19 +236,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
-        if self.path == "/":
+        request = urlsplit(self.path)
+        if request.path == "/":
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes())
-        elif self.path == "/state":
+        elif request.path == "/state":
+            channel = parse_qs(request.query).get("channel", ["p1"])[0]
+            if channel not in CHANNELS:
+                self.send_error(400)
+                return
             with sqlite3.connect(DATABASE) as db:
                 db.row_factory = sqlite3.Row
                 rows = db.execute(
-                    "SELECT * FROM blocks WHERE start >= ? ORDER BY start",
-                    (time.time() - RETENTION,),
+                    "SELECT * FROM blocks WHERE channel = ? AND start >= ? ORDER BY start",
+                    (channel, time.time() - RETENTION),
                 ).fetchall()
             with lock:
+                active = worker is not None and worker.is_alive()
                 snapshot = {
-                    "active": worker is not None and worker.is_alive(),
+                    "active": active,
                     "stopping": stop.is_set(),
+                    "active_channel": active_channel if active else None,
                     "status": status,
                     "blocks": [dict(row) for row in rows],
                 }
@@ -246,27 +264,50 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        global worker, status
+        global worker, status, active_channel
         if not self.authorized():
             return
         # Require an app-specific header so another origin cannot post a form.
         if self.headers.get("X-Livetext") != "1":
             self.send_error(403)
             return
-        if self.path not in ("/start", "/stop"):
+        request = urlsplit(self.path)
+        if request.path not in ("/start", "/stop"):
             self.send_error(404)
             return
+        channel = parse_qs(request.query).get("channel", ["p1"])[0]
+        if request.path == "/start" and channel not in CHANNELS:
+            self.send_error(400)
+            return
+        response = 200
         with lock:
             active = worker is not None and worker.is_alive()
-            if self.path == "/start" and not active:
+            if request.path == "/start" and active and active_channel != channel:
+                response = 409
+            elif request.path == "/start" and not active:
                 stop.clear()
-                status = "Startar P1 …"
-                worker = threading.Thread(target=transcribe, daemon=True)
+                active_channel = channel
+                status = f"Startar {channel.upper()} …"
+                worker = threading.Thread(target=transcribe, args=(channel,), daemon=True)
                 worker.start()
-            elif self.path == "/stop" and active:
+            elif request.path == "/stop" and active:
                 stop.set()
-                status = "Stoppar P1 …"
-        self.send_body(200, "application/json", b"{}")
+                status = f"Stoppar {active_channel.upper()} …"
+        self.send_body(response, "application/json", b"{}")
+
+
+def init_database(db):
+    db.execute("BEGIN IMMEDIATE")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(blocks)")}
+    legacy = bool(columns) and "channel" not in columns
+    if legacy:
+        db.execute("ALTER TABLE blocks RENAME TO blocks_p1")
+    db.execute("CREATE TABLE IF NOT EXISTS blocks ("
+               "channel TEXT NOT NULL, start INTEGER NOT NULL, transcript TEXT, "
+               "elapsed REAL, delay REAL, PRIMARY KEY (channel, start))")
+    if legacy:
+        db.execute("INSERT INTO blocks SELECT 'p1', start, transcript, elapsed, delay FROM blocks_p1")
+        db.execute("DROP TABLE blocks_p1")
 
 
 def main():
@@ -274,8 +315,7 @@ def main():
         raise SystemExit("Ange LIVETEXT_PASSWORD för att lyssna utanför localhost")
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DATABASE) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS blocks "
-                   "(start INTEGER PRIMARY KEY, transcript TEXT, elapsed REAL, delay REAL)")
+        init_database(db)
     threading.Thread(target=maintain_database, daemon=True).start()
     logging.basicConfig(level=logging.INFO)
     print(f"Livetext: http://{HOST}:{PORT}", flush=True)

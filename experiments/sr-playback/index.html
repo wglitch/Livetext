@@ -11,8 +11,8 @@ audio { width: 100%; }
 #blocks li p { margin: .25rem 0; }
 button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 </style>
-<h1>Livetext – P1-test</h1>
-<p>Starta P1 för att följa automatiska 30-sekundersblock. Klicka på ett block för att lyssna eller öppna dess länk i ett privat fönster.</p>
+<h1 id="title">Livetext – P1-test</h1>
+<p id="instructions">Starta P1 för att följa automatiska 30-sekundersblock. Klicka på ett block för att lyssna eller öppna dess länk i ett privat fönster.</p>
 <audio id="audio" controls preload="none"></audio>
 <div>
   <button id="live">Lyssna live</button>
@@ -28,7 +28,13 @@ button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 </section>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
-const streams = [
+const params = new URL(location.href).searchParams;
+const isP3 = params.get('channel') === 'p3';
+const channelName = isP3 ? 'P3' : 'P1';
+const streams = isP3 ? [
+  'https://ljud1-cdn.sr.se/lc/p3.m3u8',
+  'https://sverigesradio.se/topsy/direkt/srapi/164.hls',
+] : [
   'https://ljud1-cdn.sr.se/lc/p1.m3u8',
   'https://sverigesradio.se/topsy/direkt/srapi/132.hls',
 ];
@@ -39,7 +45,10 @@ const mark = document.querySelector('#mark');
 const replay = document.querySelector('#replay');
 const link = document.querySelector('#link');
 const status = document.querySelector('#status');
-const params = new URL(location.href).searchParams;
+document.title = 'Livetext – ' + channelName + '-test';
+document.querySelector('#title').textContent = document.title;
+const instructions = document.querySelector('#instructions');
+instructions.textContent = instructions.textContent.replace('P1', channelName);
 let timestamp = Date.parse(params.get('at') || '');
 let hls;
 let details;
@@ -75,7 +84,7 @@ function updateBlocks() {
   if (!collecting) return;
   const edge = liveEdge();
   if (!Number.isFinite(edge)) {
-    blocksStatus.textContent = 'Väntar på tidskoder från P1-strömmen …';
+    blocksStatus.textContent = 'Väntar på tidskoder från ' + channelName + '-strömmen …';
     return;
   }
   nextBlockStart ??= Math.floor(edge / blockLength) * blockLength;
@@ -209,7 +218,7 @@ function play(fromMark) {
         startNative();
         return;
       }
-      status.textContent = 'Kunde inte läsa P1-strömmen (' + data.details +
+      status.textContent = 'Kunde inte läsa ' + channelName + '-strömmen (' + data.details +
         (data.response?.code ? ', HTTP ' + data.response.code : '') + ').';
     });
     hls.attachMedia(audio);
@@ -227,13 +236,13 @@ function play(fromMark) {
 
 audio.addEventListener('loadedmetadata', seekToMark);
 audio.addEventListener('error', () => {
-  if (nativeHls) status.textContent = 'Webbläsarens inbyggda spelare kunde inte spela P1-strömmen.';
+  if (nativeHls) status.textContent = 'Webbläsarens inbyggda spelare kunde inte spela ' + channelName + '-strömmen.';
 });
 audio.addEventListener('timeupdate', () => {
   seekToMark();
   mark.disabled = !Number.isFinite(playingTimestamp());
   if (nativeHls && !audio.paused && !replayPending && mark.disabled && stopAt === undefined) {
-    status.textContent = 'P1 spelar, men webbläsaren lämnar ingen tidskod för att skapa en markering.';
+    status.textContent = channelName + ' spelar, men webbläsaren lämnar ingen tidskod för att skapa en markering.';
   }
   if (stopAt !== undefined && audio.currentTime >= stopAt) {
     audio.pause();
