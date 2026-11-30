@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="sv">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Livetext – P1</title>
+<style>
+body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
+header { position: sticky; top: 0; background: Canvas; padding: .4rem 0; }
+button { padding: .55rem .8rem; }
+ol { list-style: none; padding: 0; }
+li { border-top: 1px solid #aaa; padding: .7rem 0; }
+li p { white-space: pre-wrap; margin: .3rem 0; }
+small { display: block; }
+</style>
+<header>
+  <h1>Livetext</h1>
+  <button id="start">Starta P1</button>
+  <button id="stop" disabled>Stoppa P1</button>
+  <p id="status" role="status">Ansluter till Garageservern …</p>
+</header>
+<main>
+  <h2>P1 · Transkribering</h2>
+  <ol id="blocks"></ol>
+</main>
+<script>
+const status = document.querySelector('#status');
+const start = document.querySelector('#start');
+const stop = document.querySelector('#stop');
+const blocks = document.querySelector('#blocks');
+const displayed = new Map();
+const clock = new Intl.DateTimeFormat('sv-SE', {
+  dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Stockholm'
+});
+
+async function refresh() {
+  const response = await fetch('/state');
+  if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
+  const state = await response.json();
+  start.disabled = state.active;
+  stop.disabled = !state.active || state.stopping;
+  status.textContent = state.status;
+
+  const follow = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
+  const retained = new Set(state.blocks.map(block => block.start));
+  for (const [time, row] of displayed) {
+    if (!retained.has(time)) {
+      row.remove();
+      displayed.delete(time);
+    }
+  }
+  let added = false;
+  for (const block of state.blocks) {
+    if (displayed.has(block.start)) continue;
+    const date = new Date(block.start * 1000);
+    const player = new URL('https://wglitch.github.io/Livetext/experiments/sr-playback/');
+    player.searchParams.set('at', date.toISOString());
+    const row = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = player;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Lyssna 30 s · ' + clock.format(date);
+    const text = document.createElement('p');
+    text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
+    const timing = document.createElement('small');
+    timing.textContent = 'Bearbetning ' + block.elapsed + ' s · Eftersläpning ' + block.delay + ' s';
+    row.append(link, text, timing);
+    blocks.append(row);
+    displayed.set(block.start, row);
+    added = true;
+  }
+  if (follow && added) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+async function poll() {
+  try {
+    await refresh();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    setTimeout(poll, 3000);
+  }
+}
+async function control(action) {
+  start.disabled = true;
+  stop.disabled = true;
+  try {
+    const response = await fetch('/' + action, {method: 'POST', headers: {'X-Livetext': '1'}});
+    if (!response.ok) throw new Error('Kunde inte ändra status.');
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+start.onclick = () => control('start');
+stop.onclick = () => control('stop');
+poll();
+</script>
+</html>
+

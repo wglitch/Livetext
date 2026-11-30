@@ -1,0 +1,266 @@
+"""Livetext P1 prototype. SR audio is decoded and transcribed in memory."""
+import base64
+import hmac
+import json
+import logging
+import math
+import os
+import sqlite3
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import urlopen
+
+import m3u8
+import numpy as np
+from faster_whisper import WhisperModel
+
+SOURCES = (
+    "https://ljud1-cdn.sr.se/lc/p1.m3u8",
+    "https://sverigesradio.se/topsy/direkt/srapi/132.hls",
+)
+MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
+DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
+PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
+HOST = os.environ.get("LIVETEXT_HOST", "127.0.0.1")
+PORT = int(os.environ.get("LIVETEXT_PORT", "8765"))
+BLOCK_SECONDS = 30
+SAMPLE_RATE = 16000
+RETENTION = 48 * 3600
+PAGE = Path(__file__).with_name("index.html")
+lock = threading.Lock()
+stop = threading.Event()
+worker = None
+status = "Stoppad"
+
+
+class UnusableBlock(Exception):
+    pass
+
+
+def set_status(message):
+    global status
+    with lock:
+        status = message
+
+
+def fetch(url):
+    with urlopen(url, timeout=12) as response:
+        return response.read(), response.geturl()
+
+
+def playlist(url):
+    data, final_url = fetch(url)
+    return m3u8.loads(data.decode("utf-8-sig"), uri=final_url)
+
+
+def timed_segments(manifest):
+    parts = []
+    for segment in manifest.segments:
+        date = segment.current_program_date_time
+        if date is not None:
+            start = date.timestamp()
+            parts.append((start, start + segment.duration, segment))
+    return parts
+
+
+def read_block(parts, start):
+    end = start + BLOCK_SECONDS
+    selected = [(a, b, s) for a, b, s in parts if b > start and a < end]
+    if not selected or selected[0][0] > start or selected[-1][1] < end:
+        raise UnusableBlock("Ljudet täcker inte hela blocket")
+    for previous, following in zip(selected, selected[1:]):
+        if abs(previous[1] - following[0]) > 0.25 or following[2].discontinuity:
+            raise UnusableBlock("Avbrott i SR-strömmen")
+    audio = bytearray()
+    init_uri = None
+    for _, _, segment in selected:
+        if segment.byterange or (segment.key and segment.key.method != "NONE"):
+            raise UnusableBlock("Ljudsegmentets format stöds inte")
+        init = segment.init_section
+        if init and init.absolute_uri != init_uri:
+            if init.byterange:
+                raise UnusableBlock("Initsegmentets format stöds inte")
+            init_uri = init.absolute_uri
+            audio.extend(fetch(init_uri)[0])
+        audio.extend(fetch(segment.absolute_uri)[0])
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+         "-i", "pipe:0", "-ss", str(start - selected[0][0]), "-t", str(BLOCK_SECONDS),
+         "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
+        input=audio, capture_output=True, check=True, timeout=20,
+    )
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    if samples.size < SAMPLE_RATE * (BLOCK_SECONDS - 1):
+        raise UnusableBlock("Det avkodade ljudblocket är för kort")
+    return samples
+
+
+def prune(db):
+    db.execute("DELETE FROM blocks WHERE start < ?", (time.time() - RETENTION,))
+
+
+def maintain_database():
+    while True:
+        with sqlite3.connect(DATABASE) as db:
+            prune(db)
+        time.sleep(60)
+
+
+def transcribe():
+    try:
+        set_status("Laddar KB-Whisper …")
+        model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+    except Exception:
+        logging.exception("Kunde inte ladda KB-Whisper")
+        set_status("KB-Whisper kunde inte laddas. Se serverloggen.")
+        return
+    source_index = 0
+    media_url = SOURCES[source_index]
+    start = None
+    while not stop.is_set():
+        try:
+            manifest = playlist(media_url)
+            if manifest.is_variant:
+                media_url = max(
+                    manifest.playlists, key=lambda item: item.stream_info.bandwidth
+                ).absolute_uri
+                manifest = playlist(media_url)
+            parts = timed_segments(manifest)
+            if not parts:
+                raise ValueError("SR:s spellista saknar tidskoder")
+            edge = parts[-1][1]
+            latest = int(edge // BLOCK_SECONDS) * BLOCK_SECONDS - BLOCK_SECONDS
+            earliest = math.ceil(parts[0][0] / BLOCK_SECONDS) * BLOCK_SECONDS
+            if latest < earliest:
+                set_status("Väntar på ett helt ljudblock från SR …")
+                stop.wait(2)
+                continue
+            if start is None or start < earliest:
+                start = latest
+            if start > latest:
+                stop.wait(2)
+                continue
+
+            with sqlite3.connect(DATABASE) as db:
+                exists = db.execute("SELECT 1 FROM blocks WHERE start = ?", (start,)).fetchone()
+            if not exists:
+                began = time.monotonic()
+                set_status("Transkriberar P1 …")
+                samples = read_block(parts, start)
+                segments, _ = model.transcribe(
+                    samples, language="sv", beam_size=1, vad_filter=True,
+                    condition_on_previous_text=False,
+                )
+                transcript = " ".join(segment.text.strip() for segment in segments).strip()
+                if stop.is_set():
+                    break
+                elapsed = round(time.monotonic() - began, 1)
+                delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
+                with sqlite3.connect(DATABASE) as db:
+                    db.execute("INSERT OR IGNORE INTO blocks VALUES (?, ?, ?, ?)",
+                               (start, transcript, elapsed, delay))
+                set_status(f"P1 pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
+            start += BLOCK_SECONDS
+        except UnusableBlock as error:
+            logging.warning("%s", error)
+            set_status(str(error))
+            if start is not None:
+                start += BLOCK_SECONDS
+            stop.wait(2)
+        except Exception:
+            logging.exception("P1-blocket kunde inte behandlas")
+            set_status("Tillfälligt fel. Försöker igen …")
+            source_index = (source_index + 1) % len(SOURCES)
+            media_url = SOURCES[source_index]
+            stop.wait(5)
+    set_status("Stoppad")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_body(self, code, content_type, body):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authorized(self):
+        if not PASSWORD:
+            return True
+        expected = b"Basic " + base64.b64encode(f"livetext:{PASSWORD}".encode())
+        if hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Livetext"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        if self.path == "/":
+            self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes())
+        elif self.path == "/state":
+            with sqlite3.connect(DATABASE) as db:
+                db.row_factory = sqlite3.Row
+                rows = db.execute(
+                    "SELECT * FROM blocks WHERE start >= ? ORDER BY start",
+                    (time.time() - RETENTION,),
+                ).fetchall()
+            with lock:
+                snapshot = {
+                    "active": worker is not None and worker.is_alive(),
+                    "stopping": stop.is_set(),
+                    "status": status,
+                    "blocks": [dict(row) for row in rows],
+                }
+            self.send_body(200, "application/json", json.dumps(snapshot).encode())
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        global worker, status
+        if not self.authorized():
+            return
+        # Require an app-specific header so another origin cannot post a form.
+        if self.headers.get("X-Livetext") != "1":
+            self.send_error(403)
+            return
+        if self.path not in ("/start", "/stop"):
+            self.send_error(404)
+            return
+        with lock:
+            active = worker is not None and worker.is_alive()
+            if self.path == "/start" and not active:
+                stop.clear()
+                status = "Startar P1 …"
+                worker = threading.Thread(target=transcribe, daemon=True)
+                worker.start()
+            elif self.path == "/stop" and active:
+                stop.set()
+                status = "Stoppar P1 …"
+        self.send_body(200, "application/json", b"{}")
+
+
+def main():
+    if HOST not in ("127.0.0.1", "localhost") and not PASSWORD:
+        raise SystemExit("Ange LIVETEXT_PASSWORD för att lyssna utanför localhost")
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DATABASE) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS blocks "
+                   "(start INTEGER PRIMARY KEY, transcript TEXT, elapsed REAL, delay REAL)")
+    threading.Thread(target=maintain_database, daemon=True).start()
+    logging.basicConfig(level=logging.INFO)
+    print(f"Livetext: http://{HOST}:{PORT}", flush=True)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+
