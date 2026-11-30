@@ -110,6 +110,27 @@ def maintain_database():
         time.sleep(60)
 
 
+def format_transcript(segments):
+    paragraphs = []
+    words = []
+    previous_end = None
+    for segment in segments:
+        text = segment.text.strip()
+        if not text:
+            continue
+        if previous_end is not None:
+            pause = round(segment.start - previous_end, 3)
+            sentence_end = words[-1].rstrip('"”»’\')]}').endswith((".", "!", "?"))
+            if pause >= 0.75 or (sentence_end and pause >= 0.3):
+                paragraphs.append(" ".join(words))
+                words = []
+        words.append(text)
+        previous_end = segment.end
+    if words:
+        paragraphs.append(" ".join(words))
+    return "\n\n".join(paragraphs)
+
+
 def transcribe():
     try:
         set_status("Laddar KB-Whisper …")
@@ -155,7 +176,7 @@ def transcribe():
                     samples, language="sv", beam_size=1, vad_filter=True,
                     condition_on_previous_text=False,
                 )
-                transcript = " ".join(segment.text.strip() for segment in segments).strip()
+                transcript = format_transcript(segments)
                 if stop.is_set():
                     break
                 elapsed = round(time.monotonic() - began, 1)
