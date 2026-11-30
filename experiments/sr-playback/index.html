@@ -20,7 +20,12 @@ button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 <p id="status" role="status"></p>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
-const stream = 'https://sverigesradio.se/topsy/direkt/srapi/132.hls';
+const streams = [
+  'https://ljud1-cdn.sr.se/lc/p1.m3u8',
+  'https://sverigesradio.se/topsy/direkt/srapi/132.hls',
+];
+let sourceIndex = 0;
+let nativeHls = false;
 const audio = document.querySelector('#audio');
 const mark = document.querySelector('#mark');
 const replay = document.querySelector('#replay');
@@ -43,20 +48,22 @@ function updateLink() {
 }
 
 function seekToMark() {
-  if (!replayPending || !details || !audio.seekable.length) return;
+  if (!replayPending || (!nativeHls && !details) || !audio.seekable.length) return;
   replayPending = false;
-  const segment = details.fragments.find(fragment =>
+  const segment = details?.fragments.find(fragment =>
     Number.isFinite(fragment.programDateTime) &&
     timestamp >= fragment.programDateTime &&
     timestamp < fragment.programDateTime + fragment.duration * 1000
   );
-  const position = segment && segment.start + (timestamp - segment.programDateTime) / 1000;
+  const position = nativeHls
+    ? (timestamp - nativeStart()) / 1000
+    : segment && segment.start + (timestamp - segment.programDateTime) / 1000;
   const ranges = audio.seekable;
   let available = false;
   for (let i = 0; i < ranges.length; i++) {
     if (position >= ranges.start(i) && position < ranges.end(i)) available = true;
   }
-  if (!segment || !available) {
+  if (!available) {
     audio.pause();
     status.textContent = 'Markeringen finns utanför spelarens sökbara ljud, eller så saknar strömmen användbara tidskoder.';
     return;
@@ -66,24 +73,65 @@ function seekToMark() {
   status.textContent = 'Spelar från ' + new Date(timestamp).toLocaleTimeString('sv-SE') + '.';
 }
 
+function nativeStart() {
+  return audio.getStartDate?.()?.getTime() ?? NaN;
+}
+
+function playingTimestamp() {
+  return nativeHls
+    ? nativeStart() + audio.currentTime * 1000
+    : hls?.playingDate?.getTime();
+}
+
+function startNative() {
+  nativeHls = true;
+  hls?.destroy();
+  hls = undefined;
+  audio.src = streams[0];
+  status.textContent = 'Provar webbläsarens inbyggda HLS-spelare …';
+  audio.play().catch(() => {
+    status.textContent = 'Tryck på ljudspelarens play-knapp för att fortsätta.';
+  });
+}
+
 function play(fromMark) {
   replayPending = fromMark;
   stopAt = undefined;
+  if (nativeHls || (!window.Hls?.isSupported() && audio.canPlayType('application/vnd.apple.mpegurl'))) {
+    if (!nativeHls) startNative();
+    if (!fromMark && audio.seekable.length) {
+      const end = audio.seekable.end(audio.seekable.length - 1);
+      audio.currentTime = Math.max(audio.seekable.start(audio.seekable.length - 1), end - 5);
+    }
+    audio.play().catch(() => {});
+    seekToMark();
+    return;
+  }
   if (!window.Hls?.isSupported()) {
     status.textContent = 'Testet kräver en webbläsare med stöd för HLS.js. Prova Chrome eller Firefox.';
     return;
   }
   if (!hls) {
     hls = new Hls();
-    hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(stream));
+    hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(streams[sourceIndex]));
     hls.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
       details = data.details;
       seekToMark();
     });
     hls.on(Hls.Events.ERROR, (_, data) => {
-      if (data.fatal) {
-        status.textContent = 'Kunde inte läsa eller spela P1-strömmen (' + data.details + ').';
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && sourceIndex + 1 < streams.length) {
+        sourceIndex++;
+        details = undefined;
+        hls.loadSource(streams[sourceIndex]);
+        return;
       }
+      if (audio.canPlayType('application/vnd.apple.mpegurl')) {
+        startNative();
+        return;
+      }
+      status.textContent = 'Kunde inte läsa P1-strömmen (' + data.details +
+        (data.response?.code ? ', HTTP ' + data.response.code : '') + ').';
     });
     hls.attachMedia(audio);
   }
@@ -99,9 +147,15 @@ function play(fromMark) {
 }
 
 audio.addEventListener('loadedmetadata', seekToMark);
+audio.addEventListener('error', () => {
+  if (nativeHls) status.textContent = 'Webbläsarens inbyggda spelare kunde inte spela P1-strömmen.';
+});
 audio.addEventListener('timeupdate', () => {
   seekToMark();
-  mark.disabled = !Number.isFinite(hls?.playingDate?.getTime());
+  mark.disabled = !Number.isFinite(playingTimestamp());
+  if (nativeHls && !audio.paused && !replayPending && mark.disabled && stopAt === undefined) {
+    status.textContent = 'P1 spelar, men webbläsaren lämnar ingen tidskod för att skapa en markering.';
+  }
   if (stopAt !== undefined && audio.currentTime >= stopAt) {
     audio.pause();
     stopAt = undefined;
@@ -110,7 +164,7 @@ audio.addEventListener('timeupdate', () => {
 document.querySelector('#live').onclick = () => play(false);
 replay.onclick = () => play(true);
 mark.onclick = () => {
-  const playingTime = hls?.playingDate?.getTime();
+  const playingTime = playingTimestamp();
   if (!Number.isFinite(playingTime)) return;
   timestamp = playingTime;
   updateLink();
