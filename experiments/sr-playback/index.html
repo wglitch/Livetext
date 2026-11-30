@@ -6,10 +6,13 @@
 <style>
 body { max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui; }
 audio { width: 100%; }
+#blocks { list-style: none; padding: 0; }
+#blocks li { border-top: 1px solid #ccc; padding: .55rem 0; }
+#blocks li p { margin: .25rem 0; }
 button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 </style>
 <h1>Livetext – P1-test</h1>
-<p>Starta P1 och markera när du hör något du känner igen. Vänta några minuter, öppna länken i ett privat fönster och spela upp markeringen.</p>
+<p>Starta P1 för att följa automatiska 30-sekundersblock. Klicka på ett block för att lyssna eller öppna dess länk i ett privat fönster.</p>
 <audio id="audio" controls preload="none"></audio>
 <div>
   <button id="live">Lyssna live</button>
@@ -18,6 +21,11 @@ button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 </div>
 <p><a id="link" hidden>Öppna markeringen i ny webbläsare</a></p>
 <p id="status" role="status"></p>
+<section aria-labelledby="blocks-title">
+  <h2 id="blocks-title">Tidskodade block</h2>
+  <p id="blocks-status">Starta liveuppspelningen för att visa block.</p>
+  <ol id="blocks"></ol>
+</section>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
 const streams = [
@@ -37,12 +45,82 @@ let hls;
 let details;
 let replayPending = false;
 let stopAt;
+const blockLength = 30_000;
+const blocks = document.querySelector('#blocks');
+const blocksStatus = document.querySelector('#blocks-status');
+const clock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Stockholm',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+let collecting = false;
+let nextBlockStart;
+
+function linkAt(time) {
+  const url = new URL(location.href);
+  url.searchParams.set('at', new Date(time).toISOString());
+  return url.href;
+}
+
+function liveEdge() {
+  if (nativeHls && audio.seekable.length) {
+    return nativeStart() + audio.seekable.end(audio.seekable.length - 1) * 1000;
+  }
+  const last = details?.fragments.at(-1);
+  return last ? last.programDateTime + last.duration * 1000 : NaN;
+}
+
+function updateBlocks() {
+  if (!collecting) return;
+  const edge = liveEdge();
+  if (!Number.isFinite(edge)) {
+    blocksStatus.textContent = 'Väntar på tidskoder från P1-strömmen …';
+    return;
+  }
+  nextBlockStart ??= Math.floor(edge / blockLength) * blockLength;
+  const first = nativeHls
+    ? nativeStart() + audio.seekable.start(0) * 1000
+    : details.fragments[0].programDateTime;
+  if (Number.isFinite(first)) {
+    nextBlockStart = Math.max(nextBlockStart, Math.ceil(first / blockLength) * blockLength);
+  }
+
+  const follow = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 64;
+  const rows = document.createDocumentFragment();
+  while (nextBlockStart + blockLength <= edge) {
+    const start = nextBlockStart;
+    nextBlockStart += blockLength;
+    const row = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = clock.format(start) + '–' + clock.format(nextBlockStart);
+    button.addEventListener('click', () => {
+      timestamp = start;
+      updateLink();
+      play(true);
+    });
+    const share = document.createElement('a');
+    share.href = linkAt(start);
+    share.textContent = 'Länk till blocket';
+    share.setAttribute('aria-label', 'Länk till blocket ' + clock.format(start));
+    const placeholder = document.createElement('p');
+    placeholder.textContent = 'Här visas transkriberingen i den färdiga appen.';
+    row.append(button, share, placeholder);
+    rows.append(row);
+  }
+  if (!rows.childNodes.length) {
+    if (!blocks.children.length) blocksStatus.textContent = 'Väntar på det första hela 30-sekundersblocket …';
+    return;
+  }
+  blocks.append(rows);
+  blocksStatus.textContent = 'Tiderna visas i svensk tid.';
+  if (follow) window.scrollTo(0, document.documentElement.scrollHeight);
+}
 
 function updateLink() {
   if (!Number.isFinite(timestamp)) return;
-  const url = new URL(location.href);
-  url.searchParams.set('at', new Date(timestamp).toISOString());
-  link.href = url.href;
+  link.href = linkAt(timestamp);
   link.hidden = false;
   replay.hidden = false;
 }
@@ -117,6 +195,7 @@ function play(fromMark) {
     hls.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
       details = data.details;
       seekToMark();
+      updateBlocks();
     });
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (!data.fatal) return;
@@ -161,7 +240,14 @@ audio.addEventListener('timeupdate', () => {
     stopAt = undefined;
   }
 });
-document.querySelector('#live').onclick = () => play(false);
+document.querySelector('#live').onclick = () => {
+  collecting = true;
+  play(false);
+  updateBlocks();
+};
+setInterval(() => {
+  if (nativeHls) updateBlocks();
+}, 1000);
 replay.onclick = () => play(true);
 mark.onclick = () => {
   const playingTime = playingTimestamp();
