@@ -43,8 +43,12 @@ CHANNELS = {
     ),
 }
 TEST_CHANNEL = "testkanal"
+AGENDA_TEST = "svt-agenda"
+AGENDA_URL = "https://www.svtplay.se/video/Ky2aG4q/agenda/igar-21-15"
+AGENDA_SECONDS = 120
 CHANNELS[TEST_CHANNEL] = CHANNELS["p3"]
-CHANNEL_LABELS = {TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
+CHANNELS[AGENDA_TEST] = ()
+CHANNEL_LABELS = {AGENDA_TEST: "SVT Agenda (test)", TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -61,6 +65,8 @@ worker = None
 active_channel = None
 status = "Stoppad"
 draft = None
+agenda_blocks = []
+agenda_run = 0
 
 
 class UnusableBlock(Exception):
@@ -171,7 +177,74 @@ def recognize(model, samples):
     return format_transcript(segments)
 
 
+def read_agenda_audio():
+    from yt_dlp import YoutubeDL
+
+    with YoutubeDL({
+        "format": "bestaudio/best",
+        "noplaylist": True,
+        "quiet": True,
+        "socket_timeout": 15,
+        "retries": 1,
+        "cachedir": False,
+    }) as extractor:
+        info = extractor.extract_info(AGENDA_URL, download=False)
+    if info.get("has_drm") or info.get("is_live"):
+        raise ValueError("Avsnittet måste vara ett tillgängligt inspelat program.")
+    media_url = info.get("url", "")
+    if urlsplit(media_url).scheme != "https":
+        raise ValueError("SVT gav ingen spelbar ljudadress.")
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+         "-protocol_whitelist", "https,tls,tcp,crypto",
+         "-rw_timeout", "15000000", "-i", media_url, "-map", "0:a:0",
+         "-t", str(AGENDA_SECONDS), "-vn", "-ac", "1",
+         "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
+        capture_output=True, check=True, timeout=90,
+    )
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    if len(samples) != AGENDA_SECONDS * SAMPLE_RATE:
+        raise ValueError("SVT gav mindre än två minuter avkodat ljud.")
+    return samples
+
+
+def transcribe_agenda():
+    try:
+        set_status("Hämtar de första två minuterna från SVT till minnet …")
+        samples = read_agenda_audio()
+        if stop.is_set():
+            set_status("Stoppad")
+            return
+        set_status("Laddar KB-Whisper för Agenda …")
+        model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+        for start in range(0, AGENDA_SECONDS, BLOCK_SECONDS):
+            if stop.is_set():
+                break
+            began = time.monotonic()
+            end = (start + BLOCK_SECONDS) * SAMPLE_RATE
+            text = recognize(model, samples[start * SAMPLE_RATE:end])
+            with lock:
+                if stop.is_set():
+                    break
+                agenda_blocks.append({
+                    "start": start, "transcript": text,
+                    "elapsed": round(time.monotonic() - began, 1),
+                })
+        set_status("Stoppad" if stop.is_set() else "Agenda-test klart. Fyra ljudblock bearbetade.")
+    except ImportError:
+        set_status("Installera requirements-svt.txt och försök igen.")
+    except subprocess.CalledProcessError as error:
+        logging.error("FFmpeg kunde inte avkoda SVT:s ljud (kod %s).", error.returncode)
+        set_status("Kunde inte avkoda ljudspåret från SVT.")
+    except Exception as error:
+        logging.error("Agenda-testet misslyckades: %s", error)
+        set_status("Agenda-testet misslyckades. Se serverloggen för detaljer.")
+
+
 def transcribe(channel):
+    if channel == AGENDA_TEST:
+        transcribe_agenda()
+        return
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS.get(channel, channel.upper())
     music_filter = None
@@ -346,15 +419,17 @@ class Handler(BaseHTTPRequestHandler):
                     "active_channel": active_channel if active else None,
                     "status": status,
                     "sources": CHANNELS[channel],
+                    "episode_url": AGENDA_URL if channel == AGENDA_TEST else None,
+                    "episode_run": agenda_run if channel == AGENDA_TEST else None,
                     "draft": draft if active and channel == TEST_CHANNEL and not stop.is_set() else None,
-                    "blocks": [dict(row) for row in rows],
+                    "blocks": list(agenda_blocks) if channel == AGENDA_TEST else [dict(row) for row in rows],
                 }
             self.send_body(200, "application/json", json.dumps(snapshot).encode())
         else:
             self.send_error(404)
 
     def do_POST(self):
-        global worker, status, active_channel
+        global worker, status, active_channel, agenda_run
         if not self.authorized():
             return
         # Require an app-specific header so another origin cannot post a form.
@@ -377,6 +452,9 @@ class Handler(BaseHTTPRequestHandler):
             elif request.path == "/start" and not active:
                 stop.clear()
                 active_channel = channel
+                if channel == AGENDA_TEST:
+                    agenda_blocks.clear()
+                    agenda_run += 1
                 status = f"Startar {CHANNEL_LABELS.get(channel, channel.upper())} …"
                 worker = threading.Thread(target=transcribe, args=(channel,), daemon=True)
                 worker.start()

@@ -14,7 +14,8 @@ main { grid-column: 1; grid-row: 1; min-width: 0; }
   #player { top: 0; }
 }
 button { padding: .55rem .8rem; }
-#blocks button, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
+#blocks button, #blocks a, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
+#blocks a { display: inline-block; padding: .55rem .8rem; }
 #transport button:disabled { cursor: default; }
 ol { list-style: none; padding: 0; }
 li { border: 2px solid transparent; border-top-color: #aaa; border-radius: .7rem; padding: .7rem; }
@@ -40,6 +41,7 @@ small { display: block; }
       <option value="p4-goteborg">P4 Göteborg</option>
     </optgroup>
     <option value="testkanal">Testkanal</option>
+    <option value="svt-agenda">SVT Agenda (test)</option>
   </select>
   <button id="start" disabled>Starta P1</button>
   <button id="stop" disabled>Stoppa</button>
@@ -75,6 +77,7 @@ const blocks = document.querySelector('#blocks');
 const draft = document.querySelector('#draft');
 const draftText = document.querySelector('#draft-text');
 const displayed = new Map();
+let episodeRun;
 const player = document.querySelector('#player');
 const audio = document.querySelector('#audio');
 const playerStatus = document.querySelector('#player-status');
@@ -306,6 +309,11 @@ async function refresh() {
   status.textContent = state.status;
 
   const follow = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
+  if (state.episode_url && state.episode_run !== episodeRun) {
+    episodeRun = state.episode_run;
+    displayed.clear();
+    blocks.replaceChildren();
+  }
   const retained = new Set(state.blocks.map(block => block.start));
   for (const [time, row] of displayed) {
     if (!retained.has(time)) {
@@ -318,14 +326,24 @@ async function refresh() {
     if (displayed.has(block.start)) continue;
     const date = new Date(block.start * 1000);
     const row = document.createElement('li');
-    const play = document.createElement('button');
-    play.type = 'button';
-    play.textContent = '▶ Lyssna · ' + clock.format(date);
-    play.onclick = () => playBlock(selected, state.sources, date.getTime());
+    const play = document.createElement(state.episode_url ? 'a' : 'button');
+    if (state.episode_url) {
+      const url = new URL(state.episode_url);
+      url.searchParams.set('position', block.start);
+      play.href = url.href;
+      play.target = '_blank';
+      play.rel = 'noopener';
+      play.textContent = date.toISOString().slice(14, 19) + ' · Öppna i SVT Play';
+    } else {
+      play.type = 'button';
+      play.textContent = '▶ Lyssna · ' + clock.format(date);
+      play.onclick = () => playBlock(selected, state.sources, date.getTime());
+    }
     const text = document.createElement('p');
     text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
     const timing = document.createElement('small');
-    timing.textContent = 'Bearbetning ' + block.elapsed + ' s · Eftersläpning ' + block.delay + ' s';
+    timing.textContent = 'Bearbetning ' + block.elapsed + ' s';
+    if (!state.episode_url) timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
     row.append(play);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
