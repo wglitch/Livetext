@@ -30,6 +30,10 @@ button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 <script>
 const params = new URL(location.href).searchParams;
 const channels = new Map([
+  ['ekot-direkt', ['Ekot sänder direkt', [
+    'https://ljud1-cdn.sr.se/lc/ekotdirekt.m3u8',
+    'https://sverigesradio.se/topsy/direkt/srapi/4540.hls',
+  ]]],
   ['p1', ['P1', [
     'https://ljud1-cdn.sr.se/lc/p1.m3u8',
     'https://sverigesradio.se/topsy/direkt/srapi/132.hls',

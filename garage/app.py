@@ -37,8 +37,12 @@ CHANNELS = {
         "https://ljud1-cdn.sr.se/lc/p4gbg.m3u8",
         "https://sverigesradio.se/topsy/direkt/srapi/212.hls",
     ),
+    "ekot-direkt": (
+        "https://ljud1-cdn.sr.se/lc/ekotdirekt.m3u8",
+        "https://sverigesradio.se/topsy/direkt/srapi/4540.hls",
+    ),
 }
-CHANNEL_LABELS = {"p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
+CHANNEL_LABELS = {"ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
