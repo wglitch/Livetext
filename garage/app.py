@@ -1,6 +1,7 @@
 """Livetext SR prototype. SR audio is decoded and transcribed in memory."""
 import base64
 import hmac
+import itertools
 import json
 import logging
 import math
@@ -10,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -221,13 +223,22 @@ def svt_sample_offsets(duration):
     return [0, middle, latest]
 
 
+def svt_decode_command(media_url, start=None):
+    command = [
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-protocol_whitelist", "https,tls,tcp,crypto", "-rw_timeout", "15000000",
+    ]
+    if start is not None:
+        command.extend(["-ss", str(start)])
+    command.extend(["-i", media_url, "-map", "0:a:0"])
+    if start is not None:
+        command.extend(["-t", str(BLOCK_SECONDS)])
+    return command + ["-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"]
+
+
 def read_svt_sample(media_url, start):
     result = subprocess.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-         "-protocol_whitelist", "https,tls,tcp,crypto",
-         "-rw_timeout", "15000000", "-ss", str(start), "-i", media_url, "-map", "0:a:0",
-         "-t", str(BLOCK_SECONDS), "-vn", "-ac", "1",
-         "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
+        svt_decode_command(media_url, start),
         capture_output=True, check=True, timeout=90,
     )
     samples = np.frombuffer(result.stdout, dtype="<f4")
@@ -238,34 +249,81 @@ def read_svt_sample(media_url, start):
     return samples
 
 
-def transcribe_svt(url):
+def stream_svt_blocks(media_url):
+    with subprocess.Popen(svt_decode_command(media_url), stdout=subprocess.PIPE) as process:
+        try:
+            start = 0
+            block_bytes = BLOCK_SECONDS * SAMPLE_RATE * 4
+            while not stop.is_set():
+                data = process.stdout.read(block_bytes)
+                if not data:
+                    code = process.wait(timeout=20)
+                    if code:
+                        raise subprocess.CalledProcessError(code, process.args)
+                    break
+                yield start, np.frombuffer(data, dtype="<f4")
+                start += BLOCK_SECONDS
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def transcribe_svt(url, full_program=False):
     try:
         set_status("Läser avsnittet på SVT Play …")
         media_url, duration = svt_media(url)
-        offsets = svt_sample_offsets(duration)
         if stop.is_set():
             set_status("Stoppad")
             return
         set_status("Laddar KB-Whisper för SVT …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
-        for index, start in enumerate(offsets, start=1):
-            if stop.is_set():
-                break
-            set_status(f"Bearbetar SVT-prov {index} av {len(offsets)} …")
-            began = time.monotonic()
-            samples = read_svt_sample(media_url, start)
-            if stop.is_set():
-                break
-            text = recognize(model, samples)
-            with lock:
+        offsets = svt_sample_offsets(duration)
+        if full_program:
+            audio_blocks = stream_svt_blocks(media_url)
+        else:
+            audio_blocks = ((start, read_svt_sample(media_url, start)) for start in offsets)
+        decoded_until = 0
+        with closing(audio_blocks):
+            for index in itertools.count(1):
                 if stop.is_set():
                     break
-                episode_blocks.append({
-                    "start": start, "transcript": text,
-                    "elapsed": round(time.monotonic() - began, 1),
-                    "duration": round(len(samples) / SAMPLE_RATE, 2),
-                })
-        set_status("Stoppad" if stop.is_set() else f"SVT-test klart. {len(episode_blocks)} prov bearbetade.")
+                if full_program:
+                    set_status(f"Bearbetar hela programmet · block {index} …")
+                else:
+                    if index > len(offsets):
+                        break
+                    set_status(f"Bearbetar SVT-prov {index} av {len(offsets)} …")
+                began = time.monotonic()
+                block = next(audio_blocks, None)
+                if block is None or stop.is_set():
+                    break
+                start, samples = block
+                text = recognize(model, samples)
+                seconds = len(samples) / SAMPLE_RATE
+                with lock:
+                    if stop.is_set():
+                        break
+                    episode_blocks.append({
+                        "start": start, "transcript": text,
+                        "elapsed": round(time.monotonic() - began, 1),
+                        "duration": round(seconds, 2),
+                    })
+                decoded_until = start + seconds
+        if stop.is_set():
+            set_status("Stoppad")
+        elif not episode_blocks:
+            set_status("SVT gav inget avkodat ljud.")
+        elif full_program and decoded_until < duration - 2:
+            set_status(f"Ljudströmmen tog slut vid {decoded_until:.1f} av {duration:.1f} s. Delresultatet visas.")
+        elif full_program:
+            set_status(f"Programmet är klart. {len(episode_blocks)} block bearbetade.")
+        else:
+            set_status(f"SVT-test klart. {len(episode_blocks)} prov bearbetade.")
     except ImportError:
         set_status("Installera requirements-svt.txt och försök igen.")
     except ValueError as error:
@@ -279,9 +337,9 @@ def transcribe_svt(url):
         set_status("SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def transcribe(channel, svt_url=None):
+def transcribe(channel, svt_url=None, full_program=False):
     if channel == SVT_TEST:
-        transcribe_svt(svt_url)
+        transcribe_svt(svt_url, full_program)
         return
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS.get(channel, channel.upper())
@@ -504,7 +562,7 @@ class Handler(BaseHTTPRequestHandler):
                     episode_blocks.clear()
                     episode_run += 1
                 status = f"Startar {CHANNEL_LABELS.get(channel, channel.upper())} …"
-                worker = threading.Thread(target=transcribe, args=(channel, svt_url), daemon=True)
+                worker = threading.Thread(target=transcribe, args=(channel, svt_url, query.get("mode") == ["full"]), daemon=True)
                 worker.start()
             elif request.path == "/stop" and active:
                 stop.set()

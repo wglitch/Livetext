@@ -59,6 +59,11 @@ small { display: block; }
     <div id="svt-controls" hidden>
       <label for="svt-url">Avsnittslänk från SVT Play</label>
       <input id="svt-url" type="url" autocomplete="off" placeholder="https://www.svtplay.se/video/…">
+      <label for="svt-mode">Bearbetning</label>
+      <select id="svt-mode">
+        <option value="full">Hela programmet</option>
+        <option value="sample">Snabbprov</option>
+      </select>
     </div>
     <p id="status" role="status">Ansluter till Garageservern …</p>
     <div id="player" aria-label="Ljudspelare" hidden>
@@ -395,7 +400,10 @@ async function control(action) {
   stop.disabled = true;
   try {
     const query = new URLSearchParams({channel: channel.value});
-    if (action === 'start' && channel.value === 'svt-test') query.set('url', svtUrl.value.trim());
+    if (action === 'start' && channel.value === 'svt-test') {
+      query.set('url', svtUrl.value.trim());
+      query.set('mode', document.querySelector('#svt-mode').value);
+    }
     const response = await fetch('/' + action + '?' + query, {method: 'POST', headers: {'X-Livetext': '1'}});
     if (response.status === 409) throw new Error('En annan kanal transkriberas redan.');
     if (response.status === 400 && channel.value === 'svt-test') throw new Error((await response.json()).error);
