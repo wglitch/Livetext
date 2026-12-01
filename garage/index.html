@@ -11,6 +11,8 @@ ol { list-style: none; padding: 0; }
 li { border-top: 1px solid #aaa; padding: .7rem 0; }
 li p { white-space: pre-wrap; margin: .3rem 0; }
 small { display: block; }
+#draft { border-top: 1px solid #aaa; color: GrayText; padding: .7rem 0; }
+#draft p { white-space: pre-wrap; margin: .3rem 0; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -32,6 +34,10 @@ small { display: block; }
 <main>
   <h2 id="heading">P1 · Transkribering</h2>
   <ol id="blocks"></ol>
+  <section id="draft" hidden aria-label="Preliminär text">
+    <small>Preliminär text</small>
+    <p id="draft-text"></p>
+  </section>
 </main>
 <script>
 const status = document.querySelector('#status');
@@ -41,6 +47,8 @@ const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
 const blocks = document.querySelector('#blocks');
+const draft = document.querySelector('#draft');
+const draftText = document.querySelector('#draft-text');
 const displayed = new Map();
 const clock = new Intl.DateTimeFormat('sv-SE', {
   dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Stockholm'
@@ -95,7 +103,11 @@ async function refresh() {
     displayed.set(block.start, row);
     added = true;
   }
-  if (follow && added) window.scrollTo(0, document.documentElement.scrollHeight);
+  const preview = state.draft && !retained.has(state.draft.start) ? state.draft.text : '';
+  const draftChanged = draftText.textContent !== preview;
+  if (draftChanged) draftText.textContent = preview;
+  draft.hidden = !preview;
+  if (follow && (added || draftChanged)) window.scrollTo(0, document.documentElement.scrollHeight);
 }
 
 async function poll() {
@@ -104,7 +116,7 @@ async function poll() {
   } catch (error) {
     status.textContent = error.message;
   } finally {
-    setTimeout(poll, 3000);
+    setTimeout(poll, channel.value === 'testkanal' ? 1000 : 3000);
   }
 }
 async function control(action) {
@@ -121,6 +133,8 @@ async function control(action) {
 channel.onchange = () => {
   displayed.clear();
   blocks.replaceChildren();
+  draft.hidden = true;
+  draftText.textContent = '';
   heading.textContent = channelNames.get(channel.value) + ' · Transkribering';
   start.textContent = 'Starta ' + channelNames.get(channel.value);
 };

@@ -51,6 +51,7 @@ PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
 HOST = os.environ.get("LIVETEXT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LIVETEXT_PORT", "8765"))
 BLOCK_SECONDS = 30
+DRAFT_SECONDS = 5
 SAMPLE_RATE = 16000
 RETENTION = 48 * 3600
 PAGE = Path(__file__).with_name("index.html")
@@ -59,6 +60,7 @@ stop = threading.Event()
 worker = None
 active_channel = None
 status = "Stoppad"
+draft = None
 
 
 class UnusableBlock(Exception):
@@ -69,6 +71,12 @@ def set_status(message):
     global status
     with lock:
         status = message
+
+
+def set_draft(value):
+    global draft
+    with lock:
+        draft = value
 
 
 def fetch(url):
@@ -91,8 +99,8 @@ def timed_segments(manifest):
     return parts
 
 
-def read_block(parts, start):
-    end = start + BLOCK_SECONDS
+def read_block(parts, start, duration=BLOCK_SECONDS):
+    end = start + duration
     selected = [(a, b, s) for a, b, s in parts if b > start and a < end]
     if not selected or selected[0][0] > start or selected[-1][1] < end:
         raise UnusableBlock("Ljudet täcker inte hela blocket")
@@ -113,12 +121,12 @@ def read_block(parts, start):
         audio.extend(fetch(segment.absolute_uri)[0])
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-         "-i", "pipe:0", "-ss", str(start - selected[0][0]), "-t", str(BLOCK_SECONDS),
+         "-i", "pipe:0", "-ss", str(start - selected[0][0]), "-t", str(duration),
          "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
         input=audio, capture_output=True, check=True, timeout=20,
     )
     samples = np.frombuffer(result.stdout, dtype="<f4")
-    if samples.size < SAMPLE_RATE * (BLOCK_SECONDS - 1):
+    if samples.size < SAMPLE_RATE * (duration - (1 if duration == BLOCK_SECONDS else 0.25)):
         raise UnusableBlock("Det avkodade ljudblocket är för kort")
     return samples
 
@@ -155,6 +163,14 @@ def format_transcript(segments):
     return "\n\n".join(paragraphs)
 
 
+def recognize(model, samples):
+    segments, _ = model.transcribe(
+        samples, language="sv", beam_size=1, vad_filter=True,
+        condition_on_previous_text=False,
+    )
+    return format_transcript(segments)
+
+
 def transcribe(channel):
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS.get(channel, channel.upper())
@@ -183,6 +199,11 @@ def transcribe(channel):
     source_index = 0
     media_url = sources[source_index]
     start = None
+    draft_start = None
+    draft_next = 0
+    draft_text = []
+    first_draft_at = None
+    draft_cost = 2.0
     while not stop.is_set():
         try:
             manifest = playlist(media_url)
@@ -203,8 +224,34 @@ def transcribe(channel):
                 continue
             if start is None or start < earliest:
                 start = latest
+            if draft_start != start:
+                draft_start = start
+                draft_next = start
+                draft_text = []
+                first_draft_at = None
+                if music_filter is not None:
+                    set_draft(None)
+
             if start > latest:
-                stop.wait(2)
+                # A ready final block always takes priority. Leave time for
+                # the next manifest refresh and the estimated cost of a draft.
+                if (music_filter is not None and draft_next + DRAFT_SECONDS <= edge
+                        and edge + draft_cost + 2 < start + BLOCK_SECONDS):
+                    began_draft = time.monotonic()
+                    try:
+                        samples = read_block(parts, draft_next, DRAFT_SECONDS)
+                        if not music_filter.is_music_only(samples):
+                            text = recognize(model, samples)
+                            if text and not stop.is_set():
+                                draft_text.append(text)
+                                if first_draft_at is None:
+                                    first_draft_at = time.monotonic()
+                                set_draft({"start": start, "text": " ".join(draft_text)})
+                    except Exception:
+                        logging.warning("Kunde inte skapa preliminär text", exc_info=True)
+                    draft_next += DRAFT_SECONDS
+                    draft_cost = max(1.0, time.monotonic() - began_draft)
+                stop.wait(1 if music_filter is not None else 2)
                 continue
 
             with sqlite3.connect(DATABASE) as db:
@@ -216,11 +263,7 @@ def transcribe(channel):
                 music_filtered = music_filter is not None and music_filter.is_music_only(samples)
                 transcript = ""
                 if not music_filtered:
-                    segments, _ = model.transcribe(
-                        samples, language="sv", beam_size=1, vad_filter=True,
-                        condition_on_previous_text=False,
-                    )
-                    transcript = format_transcript(segments)
+                    transcript = recognize(model, samples)
                 if stop.is_set():
                     break
                 elapsed = round(time.monotonic() - began, 1)
@@ -232,8 +275,15 @@ def transcribe(channel):
                         (channel, start, transcript, elapsed, delay, int(music_filtered)),
                     )
                 set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
+            if first_draft_at is not None:
+                logging.info("Testkanalens första utkast var %.1f s före slutblocket",
+                             time.monotonic() - first_draft_at)
+            if music_filter is not None:
+                set_draft(None)
             start += BLOCK_SECONDS
         except UnusableBlock as error:
+            if music_filter is not None:
+                set_draft(None)
             logging.warning("%s", error)
             set_status(str(error))
             if start is not None:
@@ -245,6 +295,8 @@ def transcribe(channel):
             source_index = (source_index + 1) % len(sources)
             media_url = sources[source_index]
             stop.wait(5)
+    if music_filter is not None:
+        set_draft(None)
     set_status("Stoppad")
 
 
@@ -293,6 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                     "stopping": stop.is_set(),
                     "active_channel": active_channel if active else None,
                     "status": status,
+                    "draft": draft if active and channel == TEST_CHANNEL and not stop.is_set() else None,
                     "blocks": [dict(row) for row in rows],
                 }
             self.send_body(200, "application/json", json.dumps(snapshot).encode())
