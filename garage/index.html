@@ -32,29 +32,27 @@ small { display: block; }
 #transport { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
 #player-status { margin: .25rem 0; min-height: 1.55em; }
 #blocks button { scroll-margin-top: 16rem; }
-#draft { border-top: 1px solid #aaa; color: GrayText; padding: .7rem 0; }
-#draft p { white-space: pre-wrap; margin: .3rem 0; }
+[hidden] { display: none !important; }
+#home { max-width: 46rem; }
+#new-job, #jobs li { border: 1px solid #aaa; border-radius: .9rem; padding: 1rem; }
+#jobs { display: grid; gap: .6rem; }
+#jobs li a { font-weight: 650; }
+#jobs li small { margin-top: .2rem; }
+#svt-controls { margin-top: .65rem; }
+#svt-url { margin-bottom: .45rem; }
+#new-job h2 { margin-top: 0; }
 </style>
 <header>
   <h1>Livetext</h1>
+  <a id="home-link" href="/" hidden>← Startsida</a>
 </header>
-<div id="layout">
-  <aside id="sidebar" aria-label="Kanal och uppspelning">
+<section id="home" hidden>
+  <form id="new-job">
+    <h2>Starta en transkribering</h2>
     <div id="channel-controls">
-      <label for="channel">Kanal</label>
-      <select id="channel">
-        <option value="p1">P1</option>
-        <option value="p3">P3</option>
-        <option value="ekot-direkt">Ekot sänder direkt</option>
-        <optgroup label="P4 Lokalt">
-          <option value="p4-stockholm">P4 Stockholm</option>
-          <option value="p4-goteborg">P4 Göteborg</option>
-        </optgroup>
-        <option value="testkanal">Testkanal</option>
-        <option value="svt-test">SVT Play (test)</option>
-      </select>
-      <button id="start" disabled>Starta P1</button>
-      <button id="stop" disabled>Stoppa</button>
+      <label for="channel">Källa</label>
+      <select id="channel" disabled></select>
+      <button id="start" type="submit" disabled>Starta</button>
     </div>
     <div id="svt-controls" hidden>
       <label for="svt-url">Avsnittslänk från SVT Play</label>
@@ -65,7 +63,18 @@ small { display: block; }
         <option value="sample">Snabbprov</option>
       </select>
     </div>
-    <p id="status" role="status">Ansluter till Garageservern …</p>
+    <p id="home-status" role="status"></p>
+  </form>
+  <section aria-labelledby="job-list-heading">
+    <h2 id="job-list-heading">Transkriberingar</h2>
+    <p id="empty-jobs" hidden>Inga transkriberingar att visa.</p>
+    <ol id="jobs"></ol>
+  </section>
+</section>
+<div id="layout" hidden>
+  <aside id="sidebar" aria-label="Status och uppspelning">
+    <button id="stop" type="button" disabled hidden>Stoppa transkriberingen</button>
+    <p id="status" role="status">Ansluter till Livetext …</p>
     <div id="player" aria-label="Ljudspelare" hidden>
       <audio id="audio" controls preload="none"></audio>
       <div id="transport">
@@ -75,30 +84,24 @@ small { display: block; }
       <p id="player-status" role="status"></p>
     </div>
   </aside>
-<main>
-  <h2 id="heading">P1 · Transkribering</h2>
-  <ol id="blocks"></ol>
-  <section id="draft" hidden aria-label="Preliminär text">
-    <small>Preliminär text</small>
-    <p id="draft-text"></p>
-  </section>
-</main>
+  <main>
+    <h2 id="heading">Transkribering</h2>
+    <ol id="blocks"></ol>
+  </main>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
 const status = document.querySelector('#status');
 const channel = document.querySelector('#channel');
-const channelNames = new Map(Array.from(channel.options, option => [option.value, option.textContent]));
+let viewChannel;
+let viewTitle;
 const svtControls = document.querySelector('#svt-controls');
 const svtUrl = document.querySelector('#svt-url');
 const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
 const blocks = document.querySelector('#blocks');
-const draft = document.querySelector('#draft');
-const draftText = document.querySelector('#draft-text');
 const displayed = new Map();
-let episodeRun;
 const player = document.querySelector('#player');
 const audio = document.querySelector('#audio');
 const playerStatus = document.querySelector('#player-status');
@@ -147,7 +150,7 @@ function nativeStart() {
 
 function updatePlayingBlock() {
   let row;
-  if (canTrackPlayback && sourceKey === channel.value) {
+  if (canTrackPlayback && sourceKey === viewChannel) {
     const position = audio.currentTime;
     const fragment = playlistDetails?.fragments.find(part =>
       Number.isFinite(part.programDateTime) && position >= part.start && position < part.start + part.duration
@@ -268,7 +271,7 @@ function playBlock(key, urls, time) {
   savedMute ??= audio.muted;
   audio.muted = true;
   updateSkipButtons();
-  playerStatus.textContent = channelNames.get(key) + ' · ' + clock.format(time);
+  playerStatus.textContent = viewTitle + ' · ' + clock.format(time);
   if (sourceKey !== key) setupSource(key, urls);
   if (!sourceKey) return;
   if (seekToBlock() !== false) startAudio();
@@ -317,32 +320,75 @@ audio.addEventListener('error', () => {
 back.onclick = () => skip(-15);
 forward.onclick = () => skip(15);
 
-async function refresh() {
-  const selected = channel.value;
-  const response = await fetch('/state?channel=' + selected);
+const jobId = new URLSearchParams(location.search).get('job');
+const homeStatus = document.querySelector('#home-status');
+const jobList = document.querySelector('#jobs');
+let catalogLoaded = false;
+let starting = false;
+
+function selectOption(list, entry) {
+  const option = document.createElement('option');
+  option.value = entry.key;
+  option.textContent = entry.label;
+  list.append(option);
+}
+
+async function refreshHome() {
+  const response = await fetch('/jobs');
+  if (!response.ok) throw new Error('Kunde inte läsa transkriberingarna.');
+  const state = await response.json();
+  if (!catalogLoaded) {
+    for (const entry of state.channels) selectOption(channel, entry);
+    const regional = document.createElement('optgroup');
+    regional.label = 'P4 Lokalt';
+    for (const entry of state.p4) selectOption(regional, entry);
+    channel.append(regional);
+    catalogLoaded = true;
+  }
+  const active = state.jobs.some(job => job.ended === null);
+  const rows = document.createDocumentFragment();
+  for (const job of state.jobs) {
+    const row = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/?job=' + job.id;
+    link.textContent = job.title;
+    const time = document.createElement('small');
+    time.textContent = clock.format(job.created * 1000) + ' · ' +
+      (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
+    const details = document.createElement('small');
+    if (job.ended !== null) details.textContent = job.status;
+    row.append(link, time, details);
+    rows.append(row);
+  }
+  // Update the list only when a job changed, so focus stays on its link.
+  const signature = JSON.stringify(state.jobs);
+  if (signature !== jobList.dataset.signature) {
+    jobList.replaceChildren(rows);
+    jobList.dataset.signature = signature;
+  }
+  document.querySelector('#empty-jobs').hidden = state.jobs.length > 0;
+  channel.disabled = active || starting;
+  start.disabled = active || starting;
+  if (active) homeStatus.textContent = 'Öppna det pågående jobbet i listan.';
+  else if (homeStatus.textContent === 'Öppna det pågående jobbet i listan.') homeStatus.textContent = '';
+}
+
+async function refreshJob() {
+  const response = await fetch('/state?job=' + encodeURIComponent(jobId));
+  if (response.status === 404) {
+    status.textContent = 'Transkriberingen finns inte längre.';
+    stop.hidden = true;
+    return false;
+  }
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
   const state = await response.json();
-  if (selected !== channel.value) return;
-  svtControls.hidden = selected !== 'svt-test';
-  start.textContent = 'Starta ' + channelNames.get(selected);
-  stop.textContent = state.active_channel ? 'Stoppa ' + channelNames.get(state.active_channel) : 'Stoppa';
-  start.disabled = state.active;
+  viewChannel = state.job.channel;
+  viewTitle = state.job.title;
+  heading.textContent = viewTitle;
+  stop.hidden = !state.active;
   stop.disabled = !state.active || state.stopping;
   status.textContent = state.status;
-
   const follow = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
-  if (state.episode_url && state.episode_run !== episodeRun) {
-    episodeRun = state.episode_run;
-    displayed.clear();
-    blocks.replaceChildren();
-  }
-  const retained = new Set(state.blocks.map(block => block.start));
-  for (const [time, row] of displayed) {
-    if (!retained.has(time)) {
-      row.remove();
-      displayed.delete(time);
-    }
-  }
   let added = false;
   for (const block of state.blocks) {
     if (displayed.has(block.start)) continue;
@@ -355,14 +401,13 @@ async function refresh() {
       play.href = url.href;
       play.target = '_blank';
       play.rel = 'noopener';
-      play.textContent = (block.start < 3600 ? date.toISOString().slice(14, 19) : date.toISOString().slice(11, 19)) + ' · Öppna i SVT Play';
+      play.textContent = (block.start < 3600 ? date.toISOString().slice(14, 19) :
+        date.toISOString().slice(11, 19)) + ' · Öppna i SVT Play';
     } else {
       play.type = 'button';
       play.textContent = '▶ Lyssna · ' + clock.format(date);
-      play.onclick = () => playBlock(selected, state.sources, date.getTime());
+      play.onclick = () => playBlock(state.job.channel, state.sources, date.getTime());
     }
-    const text = document.createElement('p');
-    text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
     const timing = document.createElement('small');
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s';
     if (state.episode_url) timing.textContent += ' · Ljud ' + block.duration + ' s';
@@ -371,6 +416,8 @@ async function refresh() {
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
     } else {
+      const text = document.createElement('p');
+      text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
       row.append(text);
     }
     row.append(timing);
@@ -378,53 +425,60 @@ async function refresh() {
     displayed.set(block.start, row);
     added = true;
   }
-  const preview = state.draft && !retained.has(state.draft.start) ? state.draft.text : '';
-  const draftChanged = draftText.textContent !== preview;
-  if (draftChanged) draftText.textContent = preview;
-  draft.hidden = !preview;
   updatePlayingBlock();
-  if (follow && (added || draftChanged)) window.scrollTo(0, document.documentElement.scrollHeight);
+  if (follow && added) window.scrollTo(0, document.documentElement.scrollHeight);
+  return state.active;
 }
 
 async function poll() {
+  let again = true;
   try {
-    await refresh();
+    if (jobId) again = await refreshJob();
+    else await refreshHome();
   } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    setTimeout(poll, channel.value === 'testkanal' ? 1000 : 3000);
+    (jobId ? status : homeStatus).textContent = error.message;
   }
+  if (again) setTimeout(poll, 3000);
 }
-async function control(action) {
+
+channel.onchange = () => { svtControls.hidden = channel.value !== 'svt-test'; };
+document.querySelector('#new-job').onsubmit = async event => {
+  event.preventDefault();
+  starting = true;
   start.disabled = true;
-  stop.disabled = true;
   try {
     const query = new URLSearchParams({channel: channel.value});
-    if (action === 'start' && channel.value === 'svt-test') {
+    if (channel.value === 'svt-test') {
       query.set('url', svtUrl.value.trim());
       query.set('mode', document.querySelector('#svt-mode').value);
     }
-    const response = await fetch('/' + action + '?' + query, {method: 'POST', headers: {'X-Livetext': '1'}});
-    if (response.status === 409) throw new Error('En annan kanal transkriberas redan.');
-    if (response.status === 400 && channel.value === 'svt-test') throw new Error((await response.json()).error);
-    if (!response.ok) throw new Error('Kunde inte ändra status.');
+    const response = await fetch('/start?' + query, {
+      method: 'POST', headers: {'X-Livetext': '1'},
+    });
+    const data = await response.json();
+    if (!response.ok && response.status !== 409) throw new Error(data.error || 'Kunde inte starta.');
+    location.assign('/?job=' + data.job);
+  } catch (error) {
+    homeStatus.textContent = error.message;
+    starting = false;
+    start.disabled = false;
+  }
+};
+stop.onclick = async () => {
+  stop.disabled = true;
+  try {
+    const response = await fetch('/stop?job=' + encodeURIComponent(jobId), {
+      method: 'POST', headers: {'X-Livetext': '1'},
+    });
+    if (!response.ok) throw new Error('Kunde inte stoppa transkriberingen.');
   } catch (error) {
     status.textContent = error.message;
+    stop.disabled = false;
   }
-}
-channel.onchange = () => {
-  svtControls.hidden = channel.value !== 'svt-test';
-  displayed.clear();
-  blocks.replaceChildren();
-  updatePlayingBlock();
-  draft.hidden = true;
-  draftText.textContent = '';
-  heading.textContent = channelNames.get(channel.value) + ' · Transkribering';
-  start.textContent = 'Starta ' + channelNames.get(channel.value);
 };
-start.onclick = () => control('start');
-stop.onclick = () => control('stop');
+document.querySelector('#home').hidden = Boolean(jobId);
+document.querySelector('#home-link').hidden = !jobId;
+document.querySelector('#layout').hidden = !jobId;
 poll();
 </script>
 </html>
-

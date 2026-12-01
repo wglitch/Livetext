@@ -32,43 +32,63 @@ CHANNELS = {
         "https://ljud1-cdn.sr.se/lc/p3.m3u8",
         "https://sverigesradio.se/topsy/direkt/srapi/164.hls",
     ),
-    "p4-stockholm": (
-        "https://ljud1-cdn.sr.se/lc/p4sth.m3u8",
-        "https://sverigesradio.se/topsy/direkt/srapi/701.hls",
-    ),
-    "p4-goteborg": (
-        "https://ljud1-cdn.sr.se/lc/p4gbg.m3u8",
-        "https://sverigesradio.se/topsy/direkt/srapi/212.hls",
-    ),
     "ekot-direkt": (
         "https://ljud1-cdn.sr.se/lc/ekotdirekt.m3u8",
         "https://sverigesradio.se/topsy/direkt/srapi/4540.hls",
     ),
 }
-TEST_CHANNEL = "testkanal"
+P4_CHANNELS = (
+    ("p4-blekinge", "P4 Blekinge", "p4blek", 213),
+    ("p4-dalarna", "P4 Dalarna", "p4dala", 223),
+    ("p4-gotland", "P4 Gotland", "p4gotl", 205),
+    ("p4-gavleborg", "P4 Gävleborg", "p4gavl", 210),
+    ("p4-goteborg", "P4 Göteborg", "p4gbg", 212),
+    ("p4-halland", "P4 Halland", "p4hall", 220),
+    ("p4-jamtland", "P4 Jämtland", "p4jmtl", 200),
+    ("p4-jonkoping", "P4 Jönköping", "p4jkpg", 203),
+    ("p4-kalmar", "P4 Kalmar", "p4kalm", 201),
+    ("p4-kristianstad", "P4 Kristianstad", "p4krist", 211),
+    ("p4-kronoberg", "P4 Kronoberg", "p4kron", 214),
+    ("p4-malmohus", "P4 Malmöhus", "p4malm", 207),
+    ("p4-norrbotten", "P4 Norrbotten", "p4nbtn", 209),
+    ("p4-sjuharad", "P4 Sjuhärad", "p4sju", 206),
+    ("p4-skaraborg", "P4 Skaraborg", "p4skbg", 208),
+    ("p4-stockholm", "P4 Stockholm", "p4sth", 701),
+    ("p4-sormland", "P4 Sörmland", "p4sorm", 202),
+    ("p4-uppland", "P4 Uppland", "p4uppl", 218),
+    ("p4-varmland", "P4 Värmland", "p4vrml", 204),
+    ("p4-vast", "P4 Väst", "p4vast", 219),
+    ("p4-vasterbotten", "P4 Västerbotten", "p4vbtn", 215),
+    ("p4-vasternorrland", "P4 Västernorrland", "p4vnrl", 216),
+    ("p4-vastmanland", "P4 Västmanland", "p4vstm", 217),
+    ("p4-orebro", "P4 Örebro", "p4oreb", 221),
+    ("p4-ostergotland", "P4 Östergötland", "p4ostg", 222),
+)
 SVT_TEST = "svt-test"
-CHANNELS[TEST_CHANNEL] = CHANNELS["p3"]
+CHANNEL_LABELS = {"p1": "P1", "p3": "P3", "ekot-direkt": "Ekot sänder direkt",
+                  SVT_TEST: "SVT Play", "testkanal": "Testkanal"}
+for channel, label, slug, sr_id in P4_CHANNELS:
+    CHANNEL_LABELS[channel] = label
+    CHANNELS[channel] = (
+        f"https://ljud1-cdn.sr.se/lc/{slug}.m3u8",
+        f"https://sverigesradio.se/topsy/direkt/srapi/{sr_id}.hls",
+    )
+CHANNELS["testkanal"] = CHANNELS["p3"]
 CHANNELS[SVT_TEST] = ()
-CHANNEL_LABELS = {SVT_TEST: "SVT Play (test)", TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
 HOST = os.environ.get("LIVETEXT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LIVETEXT_PORT", "8765"))
 BLOCK_SECONDS = 30
-DRAFT_SECONDS = 5
 SAMPLE_RATE = 16000
 RETENTION = 48 * 3600
 PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
 stop = threading.Event()
 worker = None
-active_channel = None
+active_job = None
 status = "Stoppad"
-draft = None
-episode_blocks = []
-episode_run = 0
-episode_url = None
 
 
 class UnusableBlock(Exception):
@@ -79,12 +99,6 @@ def set_status(message):
     global status
     with lock:
         status = message
-
-
-def set_draft(value):
-    global draft
-    with lock:
-        draft = value
 
 
 def fetch(url):
@@ -140,7 +154,9 @@ def read_block(parts, start, duration=BLOCK_SECONDS):
 
 
 def prune(db):
-    db.execute("DELETE FROM blocks WHERE start < ?", (time.time() - RETENTION,))
+    cutoff = time.time() - RETENTION
+    db.execute("DELETE FROM job_blocks WHERE job_id IN (SELECT id FROM jobs WHERE ended < ?)", (cutoff,))
+    db.execute("DELETE FROM jobs WHERE ended < ?", (cutoff,))
 
 
 def maintain_database():
@@ -210,7 +226,11 @@ def svt_media(url):
     duration = info.get("duration") or 0
     if not math.isfinite(duration) or duration < 1:
         raise ValueError("Kunde inte läsa avsnittets längd från SVT.")
-    return media_url, duration
+    title = info.get('title') or 'SVT Play'
+    series = info.get('series')
+    if series and series.casefold() not in title.casefold():
+        title = f'{series} – {title}'
+    return media_url, duration, title
 
 
 def svt_sample_offsets(duration):
@@ -273,10 +293,12 @@ def stream_svt_blocks(media_url):
                     process.wait()
 
 
-def transcribe_svt(url, full_program=False):
+def transcribe_svt(job_id, url, full_program=False):
     try:
         set_status("Läser avsnittet på SVT Play …")
-        media_url, duration = svt_media(url)
+        media_url, duration, title = svt_media(url)
+        with sqlite3.connect(DATABASE) as db:
+            db.execute('UPDATE jobs SET title = ? WHERE id = ?', (title, job_id))
         if stop.is_set():
             set_status("Stoppad")
             return
@@ -288,6 +310,7 @@ def transcribe_svt(url, full_program=False):
         else:
             audio_blocks = ((start, read_svt_sample(media_url, start)) for start in offsets)
         decoded_until = 0
+        completed = 0
         with closing(audio_blocks):
             for index in itertools.count(1):
                 if stop.is_set():
@@ -305,25 +328,21 @@ def transcribe_svt(url, full_program=False):
                 start, samples = block
                 text = recognize(model, samples)
                 seconds = len(samples) / SAMPLE_RATE
-                with lock:
-                    if stop.is_set():
-                        break
-                    episode_blocks.append({
-                        "start": start, "transcript": text,
-                        "elapsed": round(time.monotonic() - began, 1),
-                        "duration": round(seconds, 2),
-                    })
+                if stop.is_set():
+                    break
+                save_block(job_id, start, text, round(time.monotonic() - began, 1), round(seconds, 2))
+                completed += 1
                 decoded_until = start + seconds
         if stop.is_set():
             set_status("Stoppad")
-        elif not episode_blocks:
+        elif not completed:
             set_status("SVT gav inget avkodat ljud.")
         elif full_program and decoded_until < duration - 2:
             set_status(f"Ljudströmmen tog slut vid {decoded_until:.1f} av {duration:.1f} s. Delresultatet visas.")
         elif full_program:
-            set_status(f"Programmet är klart. {len(episode_blocks)} block bearbetade.")
+            set_status(f"Programmet är klart. {completed} block bearbetade.")
         else:
-            set_status(f"SVT-test klart. {len(episode_blocks)} prov bearbetade.")
+            set_status(f"SVT-test klart. {completed} prov bearbetade.")
     except ImportError:
         set_status("Installera requirements-svt.txt och försök igen.")
     except ValueError as error:
@@ -337,42 +356,27 @@ def transcribe_svt(url, full_program=False):
         set_status("SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def transcribe(channel, svt_url=None, full_program=False):
-    if channel == SVT_TEST:
-        transcribe_svt(svt_url, full_program)
-        return
-    sources = CHANNELS[channel]
-    label = CHANNEL_LABELS.get(channel, channel.upper())
-    music_filter = None
-    if channel == TEST_CHANNEL:
-        try:
-            from music_filter import MusicFilter
+def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False):
+    with sqlite3.connect(DATABASE) as db:
+        db.execute(
+            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered)),
+        )
+        db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
 
-            set_status("Laddar Testkanalens musikfilter …")
-            music_filter = MusicFilter()
-        except ImportError:
-            logging.exception("Musikfiltrets beroenden saknas")
-            set_status("Installera requirements-test.txt för att starta Testkanalen.")
-            return
-        except Exception:
-            logging.exception("Musikfiltret kunde inte laddas")
-            set_status("Testkanalens musikfilter kunde inte laddas. Se serverloggen.")
-            return
-    try:
-        set_status("Laddar KB-Whisper …")
-        model = WhisperModel(MODEL, device="cpu", compute_type="int8")
-    except Exception:
-        logging.exception("Kunde inte ladda KB-Whisper")
-        set_status("KB-Whisper kunde inte laddas. Se serverloggen.")
-        return
+
+def transcribe_radio(job_id, channel):
+    from music_filter import MusicFilter
+
+    sources = CHANNELS[channel]
+    label = CHANNEL_LABELS[channel]
+    set_status("Laddar musikfiltret och KB-Whisper …")
+    music_filter = MusicFilter()
+    model = WhisperModel(MODEL, device="cpu", compute_type="int8")
     source_index = 0
-    media_url = sources[source_index]
+    media_url = sources[0]
     start = None
-    draft_start = None
-    draft_next = 0
-    draft_text = []
-    first_draft_at = None
-    draft_cost = 2.0
     while not stop.is_set():
         try:
             manifest = playlist(media_url)
@@ -384,79 +388,30 @@ def transcribe(channel, svt_url=None, full_program=False):
             parts = timed_segments(manifest)
             if not parts:
                 raise ValueError("SR:s spellista saknar tidskoder")
-            edge = parts[-1][1]
-            latest = int(edge // BLOCK_SECONDS) * BLOCK_SECONDS - BLOCK_SECONDS
+            latest = math.floor(parts[-1][1] / BLOCK_SECONDS) * BLOCK_SECONDS - BLOCK_SECONDS
             earliest = math.ceil(parts[0][0] / BLOCK_SECONDS) * BLOCK_SECONDS
-            if latest < earliest:
-                set_status("Väntar på ett helt ljudblock från SR …")
+            if latest < earliest or (start is not None and start > latest):
                 stop.wait(2)
                 continue
             if start is None or start < earliest:
                 start = latest
-            if draft_start != start:
-                draft_start = start
-                draft_next = start
-                draft_text = []
-                first_draft_at = None
-                if music_filter is not None:
-                    set_draft(None)
 
-            if start > latest:
-                # A ready final block always takes priority. Leave time for
-                # the next manifest refresh and the estimated cost of a draft.
-                if (music_filter is not None and draft_next + DRAFT_SECONDS <= edge
-                        and edge + draft_cost + 2 < start + BLOCK_SECONDS):
-                    began_draft = time.monotonic()
-                    try:
-                        samples = read_block(parts, draft_next, DRAFT_SECONDS)
-                        if not music_filter.is_music_only(samples):
-                            text = recognize(model, samples)
-                            if text and not stop.is_set():
-                                draft_text.append(text)
-                                if first_draft_at is None:
-                                    first_draft_at = time.monotonic()
-                                set_draft({"start": start, "text": " ".join(draft_text)})
-                    except Exception:
-                        logging.warning("Kunde inte skapa preliminär text", exc_info=True)
-                    draft_next += DRAFT_SECONDS
-                    draft_cost = max(1.0, time.monotonic() - began_draft)
-                stop.wait(1 if music_filter is not None else 2)
-                continue
-
-            with sqlite3.connect(DATABASE) as db:
-                exists = db.execute("SELECT 1 FROM blocks WHERE channel = ? AND start = ?", (channel, start)).fetchone()
-            if not exists:
-                began = time.monotonic()
-                set_status(f"Transkriberar {label} …")
-                samples = read_block(parts, start)
-                music_filtered = music_filter is not None and music_filter.is_music_only(samples)
-                transcript = ""
-                if not music_filtered:
-                    transcript = recognize(model, samples)
-                if stop.is_set():
-                    break
-                elapsed = round(time.monotonic() - began, 1)
-                delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
-                with sqlite3.connect(DATABASE) as db:
-                    db.execute(
-                        "INSERT OR IGNORE INTO blocks "
-                        "(channel, start, transcript, elapsed, delay, music_filtered) VALUES (?, ?, ?, ?, ?, ?)",
-                        (channel, start, transcript, elapsed, delay, int(music_filtered)),
-                    )
-                set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
-            if first_draft_at is not None:
-                logging.info("Testkanalens första utkast var %.1f s före slutblocket",
-                             time.monotonic() - first_draft_at)
-            if music_filter is not None:
-                set_draft(None)
+            began = time.monotonic()
+            set_status(f"Transkriberar {label} …")
+            samples = read_block(parts, start)
+            music_filtered = music_filter.is_music_only(samples)
+            transcript = "" if music_filtered else recognize(model, samples)
+            if stop.is_set():
+                break
+            elapsed = round(time.monotonic() - began, 1)
+            delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
+            save_block(job_id, start, transcript, elapsed, delay=delay, music_filtered=music_filtered)
+            set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
             start += BLOCK_SECONDS
         except UnusableBlock as error:
-            if music_filter is not None:
-                set_draft(None)
             logging.warning("%s", error)
             set_status(str(error))
-            if start is not None:
-                start += BLOCK_SECONDS
+            start += BLOCK_SECONDS
             stop.wait(2)
         except Exception:
             logging.exception("%s-blocket kunde inte behandlas", label)
@@ -464,9 +419,28 @@ def transcribe(channel, svt_url=None, full_program=False):
             source_index = (source_index + 1) % len(sources)
             media_url = sources[source_index]
             stop.wait(5)
-    if music_filter is not None:
-        set_draft(None)
     set_status("Stoppad")
+
+
+def run_job(job_id, channel, svt_url, full_program):
+    global active_job
+    try:
+        if channel == SVT_TEST:
+            transcribe_svt(job_id, svt_url, full_program)
+        else:
+            transcribe_radio(job_id, channel)
+    except ImportError:
+        logging.exception("Ett beroende saknas")
+        set_status("Installera paketen från requirements.txt och starta om Livetext.")
+    except Exception:
+        logging.exception("Transkriberingen kunde inte starta")
+        set_status("Transkriberingen kunde inte starta. Se serverloggen.")
+    finally:
+        with lock:
+            with sqlite3.connect(DATABASE) as db:
+                db.execute("UPDATE jobs SET ended = ?, status = ? WHERE id = ?",
+                           (time.time(), "Stoppad" if stop.is_set() else status, job_id))
+            active_job = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -490,101 +464,149 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
+    def json_response(self, code, payload):
+        self.send_body(code, "application/json; charset=utf-8", json.dumps(payload).encode())
+
     def do_GET(self):
         if not self.authorized():
             return
         request = urlsplit(self.path)
         if request.path == "/":
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes())
-        elif request.path == "/state":
-            channel = parse_qs(request.query).get("channel", ["p1"])[0]
-            if channel not in CHANNELS:
-                self.send_error(400)
-                return
-            with sqlite3.connect(DATABASE) as db:
-                db.row_factory = sqlite3.Row
-                rows = db.execute(
-                    "SELECT * FROM blocks WHERE channel = ? AND start >= ? ORDER BY start",
-                    (channel, time.time() - RETENTION),
-                ).fetchall()
-            with lock:
-                active = worker is not None and worker.is_alive()
-                snapshot = {
-                    "active": active,
-                    "stopping": stop.is_set(),
-                    "active_channel": active_channel if active else None,
-                    "status": status,
-                    "sources": CHANNELS[channel],
-                    "episode_url": episode_url if channel == SVT_TEST else None,
-                    "episode_run": episode_run if channel == SVT_TEST else None,
-                    "draft": draft if active and channel == TEST_CHANNEL and not stop.is_set() else None,
-                    "blocks": list(episode_blocks) if channel == SVT_TEST else [dict(row) for row in rows],
-                }
-            self.send_body(200, "application/json", json.dumps(snapshot).encode())
-        else:
+            return
+        if request.path not in ("/jobs", "/state"):
             self.send_error(404)
+            return
+        cutoff = time.time() - RETENTION
+        query = parse_qs(request.query)
+        with lock, sqlite3.connect(DATABASE) as db:
+            db.row_factory = sqlite3.Row
+            if request.path == "/jobs":
+                jobs = db.execute(
+                    "SELECT * FROM jobs WHERE ended IS NULL OR ended >= ? ORDER BY id DESC", (cutoff,),
+                ).fetchall()
+                payload = {
+                    "jobs": [dict(row) for row in jobs],
+                    "channels": [
+                        {"key": key, "label": CHANNEL_LABELS[key]}
+                        for key in ("p1", "p3", "ekot-direkt", SVT_TEST)
+                    ],
+                    "p4": [{"key": key, "label": label} for key, label, _, _ in P4_CHANNELS],
+                }
+            else:
+                job = db.execute(
+                    "SELECT * FROM jobs WHERE id = ? AND (ended IS NULL OR ended >= ?)",
+                    (query.get("job", [""])[0], cutoff),
+                ).fetchone()
+                if job is None:
+                    payload = None
+                else:
+                    active = job["ended"] is None and job["id"] == active_job
+                    payload = {
+                        "job": dict(job),
+                        "active": active,
+                        "stopping": active and stop.is_set(),
+                        "status": status if active else job["status"],
+                        "sources": CHANNELS.get(job["channel"], ()),
+                        "episode_url": job["episode_url"],
+                        "blocks": [dict(row) for row in db.execute(
+                            "SELECT * FROM job_blocks WHERE job_id = ? ORDER BY start", (job["id"],),
+                        )],
+                    }
+        if payload is None:
+            self.json_response(404, {"error": "Transkriberingen finns inte längre."})
+        else:
+            self.json_response(200, payload)
 
     def do_POST(self):
-        global worker, status, active_channel, episode_run, episode_url
+        global worker, status, active_job
         if not self.authorized():
             return
-        # Require an app-specific header so another origin cannot post a form.
         if self.headers.get("X-Livetext") != "1":
             self.send_error(403)
             return
         request = urlsplit(self.path)
+        query = parse_qs(request.query)
         if request.path not in ("/start", "/stop"):
             self.send_error(404)
             return
-        query = parse_qs(request.query)
+        if request.path == "/stop":
+            with lock:
+                active = active_job is not None
+                if active and query.get("job") == [str(active_job)]:
+                    stop.set()
+                    status = "Stoppar transkriberingen …"
+            self.json_response(200, {})
+            return
         channel = query.get("channel", ["p1"])[0]
-        if request.path == "/start" and channel not in CHANNELS:
-            self.send_error(400)
+        if channel not in CHANNELS or channel == "testkanal":
+            self.json_response(400, {"error": "Välj en kanal eller SVT Play."})
             return
         svt_url = None
-        if request.path == "/start" and channel == SVT_TEST:
+        if channel == SVT_TEST:
             svt_url = normalize_svt_url(query.get("url", [""])[0])
             if not svt_url:
-                self.send_body(400, "application/json", json.dumps({
-                    "error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."
-                }).encode())
+                self.json_response(400, {"error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."})
                 return
-        response = 200
         with lock:
-            active = worker is not None and worker.is_alive()
-            if request.path == "/start" and active and active_channel != channel:
-                response = 409
-            elif request.path == "/start" and not active:
+            active = active_job is not None
+            if active:
+                job_id = active_job
+            else:
+                now = time.time()
+                status = "Startar …"
+                with sqlite3.connect(DATABASE) as db:
+                    job_id = db.execute(
+                        "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (channel, CHANNEL_LABELS[channel], now, now, status, svt_url),
+                    ).lastrowid
                 stop.clear()
-                active_channel = channel
-                if channel == SVT_TEST:
-                    episode_url = svt_url
-                    episode_blocks.clear()
-                    episode_run += 1
-                status = f"Startar {CHANNEL_LABELS.get(channel, channel.upper())} …"
-                worker = threading.Thread(target=transcribe, args=(channel, svt_url, query.get("mode") == ["full"]), daemon=True)
+                active_job = job_id
+                worker = threading.Thread(
+                    target=run_job, args=(job_id, channel, svt_url, query.get("mode") != ["sample"]),
+                    daemon=True,
+                )
                 worker.start()
-            elif request.path == "/stop" and active:
-                stop.set()
-                status = f"Stoppar {CHANNEL_LABELS.get(active_channel, active_channel.upper())} …"
-        self.send_body(response, "application/json", b"{}")
+        self.json_response(409 if active else 201, {"job": job_id})
 
 
 def init_database(db):
     db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, "
+        "title TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, ended REAL, "
+        "status TEXT NOT NULL, episode_url TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS job_blocks (job_id INTEGER NOT NULL, start INTEGER NOT NULL, "
+        "transcript TEXT, elapsed REAL, duration REAL NOT NULL, delay REAL, "
+        "music_filtered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job_id, start))"
+    )
+    db.execute("UPDATE jobs SET ended = updated, status = 'Avbruten vid omstart' WHERE ended IS NULL")
     columns = {row[1] for row in db.execute("PRAGMA table_info(blocks)")}
-    legacy = bool(columns) and "channel" not in columns
-    if legacy:
-        db.execute("ALTER TABLE blocks RENAME TO blocks_p1")
-    db.execute("CREATE TABLE IF NOT EXISTS blocks ("
-               "channel TEXT NOT NULL, start INTEGER NOT NULL, transcript TEXT, "
-               "elapsed REAL, delay REAL, PRIMARY KEY (channel, start))")
-    if "music_filtered" not in columns:
-        db.execute("ALTER TABLE blocks ADD COLUMN music_filtered INTEGER NOT NULL DEFAULT 0")
-    if legacy:
-        db.execute("INSERT INTO blocks (channel, start, transcript, elapsed, delay) "
-                   "SELECT 'p1', start, transcript, elapsed, delay FROM blocks_p1")
-        db.execute("DROP TABLE blocks_p1")
+    if columns:
+        channel_column = "channel" if "channel" in columns else "'p1'"
+        music_column = "music_filtered" if "music_filtered" in columns else "0"
+        cutoff = time.time() - RETENTION
+        # Older versions did not record starting and stopping jobs.
+        for channel, first, last in db.execute(
+            f"SELECT {channel_column}, MIN(start), MAX(start) FROM blocks "
+            f"WHERE start >= ? GROUP BY {channel_column}", (cutoff,),
+        ).fetchall():
+            title = CHANNEL_LABELS.get(channel, channel) + " · tidigare historik"
+            job_id = db.execute(
+                "INSERT INTO jobs (channel, title, created, updated, ended, status) "
+                "VALUES (?, ?, ?, ?, ?, 'Tidigare historik')",
+                (channel, title, first, last, last),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered) "
+                f"SELECT ?, start, transcript, elapsed, 30, delay, {music_column} FROM blocks "
+                f"WHERE {channel_column} = ? AND start >= ?", (job_id, channel, cutoff),
+            )
+        db.execute("DROP TABLE blocks")
+    prune(db)
 
 
 def main():
