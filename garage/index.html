@@ -9,6 +9,7 @@ header { padding: .4rem 0; }
 #layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.5rem; align-items: start; }
 #sidebar { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
 #channel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#svt-url { box-sizing: border-box; width: 100%; margin-top: .25rem; }
 #channel { max-width: 100%; }
 #status { margin: .35rem 0; }
 #player { margin-top: .55rem; }
@@ -50,10 +51,14 @@ small { display: block; }
           <option value="p4-goteborg">P4 Göteborg</option>
         </optgroup>
         <option value="testkanal">Testkanal</option>
-        <option value="svt-agenda">SVT Agenda (test)</option>
+        <option value="svt-test">SVT Play (test)</option>
       </select>
       <button id="start" disabled>Starta P1</button>
       <button id="stop" disabled>Stoppa</button>
+    </div>
+    <div id="svt-controls" hidden>
+      <label for="svt-url">Avsnittslänk från SVT Play</label>
+      <input id="svt-url" type="url" autocomplete="off" placeholder="https://www.svtplay.se/video/…">
     </div>
     <p id="status" role="status">Ansluter till Garageservern …</p>
     <div id="player" aria-label="Ljudspelare" hidden>
@@ -79,6 +84,8 @@ small { display: block; }
 const status = document.querySelector('#status');
 const channel = document.querySelector('#channel');
 const channelNames = new Map(Array.from(channel.options, option => [option.value, option.textContent]));
+const svtControls = document.querySelector('#svt-controls');
+const svtUrl = document.querySelector('#svt-url');
 const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
@@ -311,6 +318,7 @@ async function refresh() {
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
   const state = await response.json();
   if (selected !== channel.value) return;
+  svtControls.hidden = selected !== 'svt-test';
   start.textContent = 'Starta ' + channelNames.get(selected);
   stop.textContent = state.active_channel ? 'Stoppa ' + channelNames.get(state.active_channel) : 'Stoppa';
   start.disabled = state.active;
@@ -342,7 +350,7 @@ async function refresh() {
       play.href = url.href;
       play.target = '_blank';
       play.rel = 'noopener';
-      play.textContent = date.toISOString().slice(14, 19) + ' · Öppna i SVT Play';
+      play.textContent = (block.start < 3600 ? date.toISOString().slice(14, 19) : date.toISOString().slice(11, 19)) + ' · Öppna i SVT Play';
     } else {
       play.type = 'button';
       play.textContent = '▶ Lyssna · ' + clock.format(date);
@@ -352,7 +360,8 @@ async function refresh() {
     text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
     const timing = document.createElement('small');
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s';
-    if (!state.episode_url) timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
+    if (state.episode_url) timing.textContent += ' · Ljud ' + block.duration + ' s';
+    else timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
     row.append(play);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
@@ -385,14 +394,18 @@ async function control(action) {
   start.disabled = true;
   stop.disabled = true;
   try {
-    const response = await fetch('/' + action + '?channel=' + channel.value, {method: 'POST', headers: {'X-Livetext': '1'}});
+    const query = new URLSearchParams({channel: channel.value});
+    if (action === 'start' && channel.value === 'svt-test') query.set('url', svtUrl.value.trim());
+    const response = await fetch('/' + action + '?' + query, {method: 'POST', headers: {'X-Livetext': '1'}});
     if (response.status === 409) throw new Error('En annan kanal transkriberas redan.');
+    if (response.status === 400 && channel.value === 'svt-test') throw new Error((await response.json()).error);
     if (!response.ok) throw new Error('Kunde inte ändra status.');
   } catch (error) {
     status.textContent = error.message;
   }
 }
 channel.onchange = () => {
+  svtControls.hidden = channel.value !== 'svt-test';
   displayed.clear();
   blocks.replaceChildren();
   updatePlayingBlock();

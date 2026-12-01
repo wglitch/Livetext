@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -43,12 +44,10 @@ CHANNELS = {
     ),
 }
 TEST_CHANNEL = "testkanal"
-AGENDA_TEST = "svt-agenda"
-AGENDA_URL = "https://www.svtplay.se/video/Ky2aG4q/agenda/igar-21-15"
-AGENDA_SECONDS = 120
+SVT_TEST = "svt-test"
 CHANNELS[TEST_CHANNEL] = CHANNELS["p3"]
-CHANNELS[AGENDA_TEST] = ()
-CHANNEL_LABELS = {AGENDA_TEST: "SVT Agenda (test)", TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
+CHANNELS[SVT_TEST] = ()
+CHANNEL_LABELS = {SVT_TEST: "SVT Play (test)", TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -65,8 +64,9 @@ worker = None
 active_channel = None
 status = "Stoppad"
 draft = None
-agenda_blocks = []
-agenda_run = 0
+episode_blocks = []
+episode_run = 0
+episode_url = None
 
 
 class UnusableBlock(Exception):
@@ -177,7 +177,18 @@ def recognize(model, samples):
     return format_transcript(segments)
 
 
-def read_agenda_audio():
+def normalize_svt_url(value):
+    try:
+        url = urlsplit(value.strip())
+    except ValueError:
+        return None
+    if (url.scheme != "https" or url.netloc.lower() not in ("svtplay.se", "www.svtplay.se")
+            or not re.fullmatch(r"/video/[A-Za-z0-9]+(?:/[\w%-]+)*/?", url.path)):
+        return None
+    return "https://www.svtplay.se" + url.path
+
+
+def svt_media(url):
     from yt_dlp import YoutubeDL
 
     with YoutubeDL({
@@ -188,71 +199,89 @@ def read_agenda_audio():
         "retries": 1,
         "cachedir": False,
     }) as extractor:
-        info = extractor.extract_info(AGENDA_URL, download=False)
+        info = extractor.extract_info(url, download=False, ie_key="SVTPlay")
     if info.get("has_drm") or info.get("is_live"):
-        raise ValueError("Avsnittet måste vara ett tillgängligt inspelat program.")
-    media_url = info.get("url", "")
+        raise ValueError("Välj ett inspelat avsnitt som går att spela på SVT Play.")
+    media_url = info.get("url") or ""
     if urlsplit(media_url).scheme != "https":
         raise ValueError("SVT gav ingen spelbar ljudadress.")
+    duration = info.get("duration") or 0
+    if not math.isfinite(duration) or duration < 1:
+        raise ValueError("Kunde inte läsa avsnittets längd från SVT.")
+    return media_url, duration
+
+
+def svt_sample_offsets(duration):
+    latest = max(0, math.floor(duration) - BLOCK_SECONDS)
+    middle = max(0, (math.floor(duration) - BLOCK_SECONDS) // 2)
+    if duration < 2 * BLOCK_SECONDS:
+        return [0]
+    if duration < 3 * BLOCK_SECONDS:
+        return sorted({0, latest})
+    return [0, middle, latest]
+
+
+def read_svt_sample(media_url, start):
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
          "-protocol_whitelist", "https,tls,tcp,crypto",
-         "-rw_timeout", "15000000", "-i", media_url, "-map", "0:a:0",
-         "-t", str(AGENDA_SECONDS), "-vn", "-ac", "1",
+         "-rw_timeout", "15000000", "-ss", str(start), "-i", media_url, "-map", "0:a:0",
+         "-t", str(BLOCK_SECONDS), "-vn", "-ac", "1",
          "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
         capture_output=True, check=True, timeout=90,
     )
     samples = np.frombuffer(result.stdout, dtype="<f4")
     duration = len(samples) / SAMPLE_RATE
-    logging.info("SVT Agenda: FFmpeg avkodade %.2f av %d sekunder.", duration, AGENDA_SECONDS)
+    logging.info("SVT: FFmpeg avkodade %.2f s från position %d.", duration, start)
     if duration < 1:
-        raise ValueError(f"SVT gav bara {duration:.2f} s avkodat ljud.")
+        raise ValueError(f"SVT gav bara {duration:.2f} s avkodat ljud vid {start} s.")
     return samples
 
 
-def transcribe_agenda():
+def transcribe_svt(url):
     try:
-        set_status("Hämtar de första två minuterna från SVT till minnet …")
-        samples = read_agenda_audio()
+        set_status("Läser avsnittet på SVT Play …")
+        media_url, duration = svt_media(url)
+        offsets = svt_sample_offsets(duration)
         if stop.is_set():
             set_status("Stoppad")
             return
-        set_status("Laddar KB-Whisper för Agenda …")
+        set_status("Laddar KB-Whisper för SVT …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
-        duration = len(samples) / SAMPLE_RATE
-        for start in range(0, math.floor(duration), BLOCK_SECONDS):
+        for index, start in enumerate(offsets, start=1):
             if stop.is_set():
                 break
+            set_status(f"Bearbetar SVT-prov {index} av {len(offsets)} …")
             began = time.monotonic()
-            end = (start + BLOCK_SECONDS) * SAMPLE_RATE
-            text = recognize(model, samples[start * SAMPLE_RATE:end])
+            samples = read_svt_sample(media_url, start)
+            if stop.is_set():
+                break
+            text = recognize(model, samples)
             with lock:
                 if stop.is_set():
                     break
-                agenda_blocks.append({
+                episode_blocks.append({
                     "start": start, "transcript": text,
                     "elapsed": round(time.monotonic() - began, 1),
+                    "duration": round(len(samples) / SAMPLE_RATE, 2),
                 })
-        if stop.is_set():
-            set_status("Stoppad")
-        else:
-            set_status(f"Agenda-test klart. {len(agenda_blocks)} block, {duration:.2f} s avkodat ljud.")
+        set_status("Stoppad" if stop.is_set() else f"SVT-test klart. {len(episode_blocks)} prov bearbetade.")
     except ImportError:
         set_status("Installera requirements-svt.txt och försök igen.")
     except ValueError as error:
-        logging.warning("Agenda-testet: %s", error)
+        logging.warning("SVT-testet: %s", error)
         set_status(str(error))
     except subprocess.CalledProcessError as error:
         logging.error("FFmpeg kunde inte avkoda SVT:s ljud (kod %s).", error.returncode)
         set_status("Kunde inte avkoda ljudspåret från SVT.")
     except Exception as error:
-        logging.error("Agenda-testet misslyckades: %s", error)
-        set_status("Agenda-testet misslyckades. Se serverloggen för detaljer.")
+        logging.error("SVT-testet misslyckades: %s", error)
+        set_status("SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def transcribe(channel):
-    if channel == AGENDA_TEST:
-        transcribe_agenda()
+def transcribe(channel, svt_url=None):
+    if channel == SVT_TEST:
+        transcribe_svt(svt_url)
         return
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS.get(channel, channel.upper())
@@ -428,17 +457,17 @@ class Handler(BaseHTTPRequestHandler):
                     "active_channel": active_channel if active else None,
                     "status": status,
                     "sources": CHANNELS[channel],
-                    "episode_url": AGENDA_URL if channel == AGENDA_TEST else None,
-                    "episode_run": agenda_run if channel == AGENDA_TEST else None,
+                    "episode_url": episode_url if channel == SVT_TEST else None,
+                    "episode_run": episode_run if channel == SVT_TEST else None,
                     "draft": draft if active and channel == TEST_CHANNEL and not stop.is_set() else None,
-                    "blocks": list(agenda_blocks) if channel == AGENDA_TEST else [dict(row) for row in rows],
+                    "blocks": list(episode_blocks) if channel == SVT_TEST else [dict(row) for row in rows],
                 }
             self.send_body(200, "application/json", json.dumps(snapshot).encode())
         else:
             self.send_error(404)
 
     def do_POST(self):
-        global worker, status, active_channel, agenda_run
+        global worker, status, active_channel, episode_run, episode_url
         if not self.authorized():
             return
         # Require an app-specific header so another origin cannot post a form.
@@ -449,10 +478,19 @@ class Handler(BaseHTTPRequestHandler):
         if request.path not in ("/start", "/stop"):
             self.send_error(404)
             return
-        channel = parse_qs(request.query).get("channel", ["p1"])[0]
+        query = parse_qs(request.query)
+        channel = query.get("channel", ["p1"])[0]
         if request.path == "/start" and channel not in CHANNELS:
             self.send_error(400)
             return
+        svt_url = None
+        if request.path == "/start" and channel == SVT_TEST:
+            svt_url = normalize_svt_url(query.get("url", [""])[0])
+            if not svt_url:
+                self.send_body(400, "application/json", json.dumps({
+                    "error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."
+                }).encode())
+                return
         response = 200
         with lock:
             active = worker is not None and worker.is_alive()
@@ -461,11 +499,12 @@ class Handler(BaseHTTPRequestHandler):
             elif request.path == "/start" and not active:
                 stop.clear()
                 active_channel = channel
-                if channel == AGENDA_TEST:
-                    agenda_blocks.clear()
-                    agenda_run += 1
+                if channel == SVT_TEST:
+                    episode_url = svt_url
+                    episode_blocks.clear()
+                    episode_run += 1
                 status = f"Startar {CHANNEL_LABELS.get(channel, channel.upper())} …"
-                worker = threading.Thread(target=transcribe, args=(channel,), daemon=True)
+                worker = threading.Thread(target=transcribe, args=(channel, svt_url), daemon=True)
                 worker.start()
             elif request.path == "/stop" and active:
                 stop.set()
