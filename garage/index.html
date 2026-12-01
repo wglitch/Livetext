@@ -24,8 +24,16 @@ button { padding: .55rem .8rem; }
 #blocks a { display: inline-block; padding: .55rem .8rem; }
 #transport button:disabled { cursor: default; }
 ol { list-style: none; padding: 0; }
-li { border: 2px solid transparent; border-top-color: #aaa; border-radius: .7rem; padding: .7rem; }
-li[aria-current="true"] { border-color: #188044; background: color-mix(in srgb, Canvas 92%, #188044); }
+li { border: 3px solid transparent; border-top-color: #aaa; border-radius: .7rem; padding: .7rem; }
+#blocks li[aria-current="true"] { border-color: #188044; background: color-mix(in srgb, Canvas 85%, #188044); }
+#blocks li.bookmarked { border-color: #bd890e; }
+.block-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .45rem; }
+#blocks .star { font-size: 1.25rem; min-width: 2.75rem; min-height: 2.75rem; line-height: 1; background: Canvas; color: CanvasText; padding: .4rem; }
+#blocks .star[aria-pressed="true"], #bookmark-nav button { color: #806000; background: #fff3c9; }
+#bookmark-nav { display: flex; flex-wrap: wrap; gap: .4rem; }
+#bookmark-nav button { border: 1px solid #bd890e; border-radius: 999px; }
+#bookmark-nav button:disabled { opacity: .5; }
+#bookmark-status { margin: .25rem 0; }
 li p { white-space: pre-wrap; margin: .3rem 0; }
 small { display: block; }
 #player audio { display: block; width: 100%; }
@@ -76,6 +84,11 @@ small { display: block; }
   <aside id="sidebar" aria-label="Status och uppspelning">
     <button id="stop" type="button" disabled hidden>Stoppa transkriberingen</button>
     <p id="status" role="status">Ansluter till Livetext …</p>
+    <div id="bookmark-nav" aria-label="Stjärnmärkta block">
+      <button id="previous-star" type="button" disabled>↑ Föregående stjärna</button>
+      <button id="next-star" type="button" disabled>↓ Nästa stjärna</button>
+    </div>
+    <p id="bookmark-status" role="status" hidden></p>
     <div id="player" aria-label="Ljudspelare" hidden>
       <audio id="audio" controls preload="none"></audio>
       <div id="transport">
@@ -103,6 +116,13 @@ const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
 const blocks = document.querySelector('#blocks');
 const displayed = new Map();
+const previousStar = document.querySelector('#previous-star');
+const nextStar = document.querySelector('#next-star');
+const bookmarkStatus = document.querySelector('#bookmark-status');
+const markedRows = new Set();
+let lastJump;
+let bookmarkVersion = 0;
+let jobPollDelay = 3000;
 const player = document.querySelector('#player');
 const audio = document.querySelector('#audio');
 const playerStatus = document.querySelector('#player-status');
@@ -327,7 +347,7 @@ const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
 let starting = false;
 let activeJobs = [];
-let maxRadioJobs = 2;
+let maxRadioJobs = 3;
 
 function selectOption(list, entry) {
   const option = document.createElement('option');
@@ -393,11 +413,86 @@ async function refreshHome() {
   updateAvailability();
 }
 
+function showBookmark(row, marked) {
+  row.classList.toggle('bookmarked', marked);
+  row.star.setAttribute('aria-pressed', String(marked));
+  row.star.textContent = marked ? '★' : '☆';
+  if (marked) markedRows.add(row);
+  else markedRows.delete(row);
+}
+
+function bookmarkNeighbors() {
+  const sidebar = document.querySelector('#sidebar').getBoundingClientRect();
+  const narrow = window.matchMedia('(max-width: 48rem)').matches;
+  const top = narrow ? Math.max(0, sidebar.bottom) : 0;
+  const rows = [...markedRows].sort((a, b) => a.blockStart - b.blockStart);
+  let current = rows.indexOf(lastJump?.row);
+  if (current >= 0 && Math.abs(lastJump.scroll - window.scrollY) <= 1) {
+    return [rows[current - 1], rows[current + 1]];
+  }
+  let previous;
+  let next;
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= top + 8) previous = row;
+    else if (rect.top > top + 8 && !next) next = row;
+  }
+  return [previous, next];
+}
+
+function updateBookmarkNavigation() {
+  const [previous, next] = bookmarkNeighbors();
+  previousStar.disabled = !previous;
+  nextStar.disabled = !next;
+}
+
+function jumpBookmark(direction) {
+  const row = bookmarkNeighbors()[direction];
+  if (!row) return;
+  const sidebar = document.querySelector('#sidebar');
+  const top = window.matchMedia('(max-width: 48rem)').matches ? sidebar.offsetHeight + 8 : 8;
+  window.scrollTo(0, window.scrollY + row.getBoundingClientRect().top - top);
+  row.focus({preventScroll: true});
+  lastJump = {row, scroll: window.scrollY};
+  updateBookmarkNavigation();
+}
+
+async function changeBookmark(row) {
+  const marked = row.star.getAttribute('aria-pressed') !== 'true';
+  row.star.disabled = true;
+  bookmarkStatus.hidden = true;
+  try {
+    const query = new URLSearchParams({job: jobId, start: row.blockStart, marked: marked ? '1' : '0'});
+    const response = await fetch('/bookmark?' + query, {
+      method: 'POST', headers: {'X-Livetext': '1'},
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Kunde inte spara stjärnan.');
+    bookmarkVersion++;
+    showBookmark(row, data.bookmarked);
+    updateBookmarkNavigation();
+  } catch (error) {
+    bookmarkStatus.hidden = false;
+    bookmarkStatus.textContent = error.message;
+  } finally {
+    row.star.disabled = false;
+  }
+}
+
+previousStar.onclick = () => jumpBookmark(0);
+nextStar.onclick = () => jumpBookmark(1);
+window.addEventListener('scroll', () => { if (jobId && markedRows.size) updateBookmarkNavigation(); }, {passive: true});
+
 async function refreshJob() {
+  const version = bookmarkVersion;
   const response = await fetch('/state?job=' + encodeURIComponent(jobId));
   if (response.status === 404) {
     status.textContent = 'Transkriberingen finns inte längre.';
     stop.hidden = true;
+    blocks.replaceChildren();
+    displayed.clear();
+    markedRows.clear();
+    updateBookmarkNavigation();
     return false;
   }
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
@@ -411,7 +506,13 @@ async function refreshJob() {
   const follow = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
   let added = false;
   for (const block of state.blocks) {
-    if (displayed.has(block.start)) continue;
+    const existing = displayed.get(block.start);
+    if (existing) {
+      if (version === bookmarkVersion && !existing.star.disabled) {
+        showBookmark(existing, Boolean(block.bookmarked));
+      }
+      continue;
+    }
     const date = new Date(block.start * 1000);
     const row = document.createElement('li');
     const play = document.createElement(state.episode_url ? 'a' : 'button');
@@ -432,7 +533,19 @@ async function refreshJob() {
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s';
     if (state.episode_url) timing.textContent += ' · Ljud ' + block.duration + ' s';
     else timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
-    row.append(play);
+    const actions = document.createElement('div');
+    actions.className = 'block-actions';
+    row.tabIndex = -1;
+    row.blockStart = block.start;
+    const star = document.createElement('button');
+    star.className = 'star';
+    star.type = 'button';
+    star.setAttribute('aria-label', 'Stjärnmärk blocket');
+    row.star = star;
+    star.onclick = () => changeBookmark(row);
+    showBookmark(row, Boolean(block.bookmarked));
+    actions.append(play, star);
+    row.append(actions);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
     } else {
@@ -447,7 +560,9 @@ async function refreshJob() {
   }
   updatePlayingBlock();
   if (follow && added) window.scrollTo(0, document.documentElement.scrollHeight);
-  return state.active;
+  updateBookmarkNavigation();
+  jobPollDelay = state.active ? 3000 : 5000;
+  return true;
 }
 
 async function poll() {
@@ -458,7 +573,7 @@ async function poll() {
   } catch (error) {
     (jobId ? status : homeStatus).textContent = error.message;
   }
-  if (again) setTimeout(poll, 3000);
+  if (again) setTimeout(poll, jobId ? jobPollDelay : 3000);
 }
 
 channel.onchange = () => {

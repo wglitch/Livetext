@@ -86,7 +86,7 @@ SAMPLE_RATE = 16000
 RETENTION = 48 * 3600
 PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
-MAX_RADIO_JOBS = 2
+MAX_RADIO_JOBS = 3
 active_jobs = {}
 model_lock = threading.Lock()
 model = None
@@ -570,6 +570,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         query = parse_qs(request.query)
+        if request.path == "/bookmark":
+            self.save_bookmark(query)
+            return
         if request.path not in ("/start", "/stop"):
             self.send_error(404)
             return
@@ -602,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
             elif active_jobs and (channel == SVT_TEST or svt_running):
                 response, payload = 409, {"error": "SVT-jobb körs separat. Vänta tills pågående jobb är klara."}
             elif len(active_jobs) >= MAX_RADIO_JOBS:
-                response, payload = 409, {"error": "Två radiokanaler kör redan."}
+                response, payload = 409, {"error": f"{MAX_RADIO_JOBS} radiokanaler kör redan."}
             else:
                 now = time.time()
                 job = ActiveJob(channel)
@@ -620,6 +623,27 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 201, {"job": job_id}
         self.json_response(response, payload)
 
+    def save_bookmark(self, query):
+        try:
+            job_id = int(query.get("job", [""])[0])
+            start = int(query.get("start", [""])[0])
+            marked = query.get("marked", [""])[0]
+            if job_id <= 0 or start < 0 or marked not in ("0", "1"):
+                raise ValueError
+        except ValueError:
+            self.json_response(400, {"error": "Ogiltigt bokmärke."})
+            return
+        with sqlite3.connect(DATABASE) as db:
+            changed = db.execute(
+                "UPDATE job_blocks SET bookmarked = ? WHERE job_id = ? AND start = ? "
+                "AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND (ended IS NULL OR ended >= ?))",
+                (int(marked), job_id, start, job_id, time.time() - RETENTION),
+            ).rowcount
+        if not changed:
+            self.json_response(404, {"error": "Blocket finns inte längre."})
+            return
+        self.json_response(200, {"bookmarked": marked == "1"})
+
 
 def init_database(db):
     db.execute("BEGIN IMMEDIATE")
@@ -631,8 +655,12 @@ def init_database(db):
     db.execute(
         "CREATE TABLE IF NOT EXISTS job_blocks (job_id INTEGER NOT NULL, start INTEGER NOT NULL, "
         "transcript TEXT, elapsed REAL, duration REAL NOT NULL, delay REAL, "
-        "music_filtered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job_id, start))"
+        "music_filtered INTEGER NOT NULL DEFAULT 0, bookmarked INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (job_id, start))"
     )
+    block_columns = {row[1] for row in db.execute("PRAGMA table_info(job_blocks)")}
+    if "bookmarked" not in block_columns:
+        db.execute("ALTER TABLE job_blocks ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
     db.execute("UPDATE jobs SET ended = updated, status = 'Avbruten vid omstart' WHERE ended IS NULL")
     columns = {row[1] for row in db.execute("PRAGMA table_info(blocks)")}
     if columns:

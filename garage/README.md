@@ -1,6 +1,6 @@
 # Livetext på Garageservern
 
-Livetext transkriberar radio och inspelade avsnitt från SVT Play, upp till två olika radiokanaler samtidigt. SVT-jobb körs separat. Prototypen kör KB-Whisper Base med CPU och int8. Första starten hämtar modellfiler från Hugging Face. Ljudet avkodas i minnet på Garageservern. Databasen sparar varje jobb med text och tidskoder i 48 timmar efter att det avslutats.
+Livetext transkriberar radio och inspelade avsnitt från SVT Play, upp till tre olika radiokanaler samtidigt. SVT-jobb körs separat. Prototypen kör KB-Whisper Base med CPU och int8. Första starten hämtar modellfiler från Hugging Face. Ljudet avkodas i minnet på Garageservern. Databasen sparar varje jobb med text och tidskoder i 48 timmar efter att det avslutats.
 
 ## Starta med Docker Compose
 
@@ -33,7 +33,8 @@ Stoppa Livetext med Ctrl+C i fönstret där Python körs. Kör från mappen gara
 Välj en radiokanal på startsidan. För SVT Play klistrar du in en avsnittslänk
 och väljer hela programmet eller ett snabbprov. Varje körning får en egen
 länk och visas på startsidan medan den pågår och i 48 timmar efteråt.
-Öppna respektive jobblänk för att stoppa just det jobbet.
+Öppna respektive jobblänk för att stoppa just det jobbet. Stjärnor är gemensamma
+för alla som följer jobbet och gallras tillsammans med transkriberingen.
 
 Livetext klassificerar radioljud lokalt med YAMNet. Block som bedöms vara
 musik behåller uppspelningslänken med tom transkribering. Vid osäkerhet körs
