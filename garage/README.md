@@ -29,3 +29,18 @@ För kollegor utanför hemnätet kan en utgående HTTPS-tunnel med åtkomstkontr
 
 Stängning av webbläsaren påverkar inte jobbet. Efter omstart av tjänsten finns tidigare text kvar och ett nytt jobb behöver startas från sidan.
 
+
+## Testkanal med musikfilter
+
+Testkanalen använder P3 och har egen historik. Bara Testkanalen kör musikfiltret.
+Hela block som bedöms vara musik får tidskod och uppspelningslänk, medan
+transkriberingen lämnas tom. Vid osäkerhet körs vanlig transkribering.
+
+Installera filtret en gång i samma Python-miljö som kör Livetext:
+
+    .\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
+
+Vid första starten av Testkanalen hämtas YAMNet-modellen. Ingen token krävs.
+Klassificeringen sker lokalt och ljudet sparas inte. Prova gärna både en låt,
+ett pratinslag och när programledaren pratar över musik. Vanliga P3 kan användas
+som jämförelse. Båda använder samma begränsning till ett jobb åt gången.

@@ -42,7 +42,9 @@ CHANNELS = {
         "https://sverigesradio.se/topsy/direkt/srapi/4540.hls",
     ),
 }
-CHANNEL_LABELS = {"ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
+TEST_CHANNEL = "testkanal"
+CHANNELS[TEST_CHANNEL] = CHANNELS["p3"]
+CHANNEL_LABELS = {TEST_CHANNEL: "Testkanal", "ekot-direkt": "Ekot sänder direkt", "p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -156,6 +158,21 @@ def format_transcript(segments):
 def transcribe(channel):
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS.get(channel, channel.upper())
+    music_filter = None
+    if channel == TEST_CHANNEL:
+        try:
+            from music_filter import MusicFilter
+
+            set_status("Laddar Testkanalens musikfilter …")
+            music_filter = MusicFilter()
+        except ImportError:
+            logging.exception("Musikfiltrets beroenden saknas")
+            set_status("Installera requirements-test.txt för att starta Testkanalen.")
+            return
+        except Exception:
+            logging.exception("Musikfiltret kunde inte laddas")
+            set_status("Testkanalens musikfilter kunde inte laddas. Se serverloggen.")
+            return
     try:
         set_status("Laddar KB-Whisper …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
@@ -196,18 +213,24 @@ def transcribe(channel):
                 began = time.monotonic()
                 set_status(f"Transkriberar {label} …")
                 samples = read_block(parts, start)
-                segments, _ = model.transcribe(
-                    samples, language="sv", beam_size=1, vad_filter=True,
-                    condition_on_previous_text=False,
-                )
-                transcript = format_transcript(segments)
+                music_filtered = music_filter is not None and music_filter.is_music_only(samples)
+                transcript = ""
+                if not music_filtered:
+                    segments, _ = model.transcribe(
+                        samples, language="sv", beam_size=1, vad_filter=True,
+                        condition_on_previous_text=False,
+                    )
+                    transcript = format_transcript(segments)
                 if stop.is_set():
                     break
                 elapsed = round(time.monotonic() - began, 1)
                 delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
                 with sqlite3.connect(DATABASE) as db:
-                    db.execute("INSERT OR IGNORE INTO blocks (channel, start, transcript, elapsed, delay) VALUES (?, ?, ?, ?, ?)",
-                               (channel, start, transcript, elapsed, delay))
+                    db.execute(
+                        "INSERT OR IGNORE INTO blocks "
+                        "(channel, start, transcript, elapsed, delay, music_filtered) VALUES (?, ?, ?, ?, ?, ?)",
+                        (channel, start, transcript, elapsed, delay, int(music_filtered)),
+                    )
                 set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
             start += BLOCK_SECONDS
         except UnusableBlock as error:
@@ -318,8 +341,11 @@ def init_database(db):
     db.execute("CREATE TABLE IF NOT EXISTS blocks ("
                "channel TEXT NOT NULL, start INTEGER NOT NULL, transcript TEXT, "
                "elapsed REAL, delay REAL, PRIMARY KEY (channel, start))")
+    if "music_filtered" not in columns:
+        db.execute("ALTER TABLE blocks ADD COLUMN music_filtered INTEGER NOT NULL DEFAULT 0")
     if legacy:
-        db.execute("INSERT INTO blocks SELECT 'p1', start, transcript, elapsed, delay FROM blocks_p1")
+        db.execute("INSERT INTO blocks (channel, start, transcript, elapsed, delay) "
+                   "SELECT 'p1', start, transcript, elapsed, delay FROM blocks_p1")
         db.execute("DROP TABLE blocks_p1")
 
 

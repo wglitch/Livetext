@@ -23,6 +23,7 @@ small { display: block; }
       <option value="p4-stockholm">P4 Stockholm</option>
       <option value="p4-goteborg">P4 Göteborg</option>
     </optgroup>
+    <option value="testkanal">Testkanal</option>
   </select>
   <button id="start" disabled>Starta P1</button>
   <button id="stop" disabled>Stoppa</button>
@@ -71,7 +72,8 @@ async function refresh() {
     const date = new Date(block.start * 1000);
     const player = new URL('https://wglitch.github.io/Livetext/experiments/sr-playback/');
     player.searchParams.set('at', date.toISOString());
-    if (selected !== 'p1') player.searchParams.set('channel', selected);
+    const playbackChannel = selected === 'testkanal' ? 'p3' : selected;
+    if (playbackChannel !== 'p1') player.searchParams.set('channel', playbackChannel);
     const row = document.createElement('li');
     const link = document.createElement('a');
     link.href = player;
@@ -82,7 +84,13 @@ async function refresh() {
     text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
     const timing = document.createElement('small');
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s · Eftersläpning ' + block.delay + ' s';
-    row.append(link, text, timing);
+    row.append(link);
+    if (block.music_filtered) {
+      timing.textContent = 'Musik filtrerad · ' + timing.textContent;
+    } else {
+      row.append(text);
+    }
+    row.append(timing);
     blocks.append(row);
     displayed.set(block.start, row);
     added = true;
