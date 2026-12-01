@@ -203,8 +203,10 @@ def read_agenda_audio():
         capture_output=True, check=True, timeout=90,
     )
     samples = np.frombuffer(result.stdout, dtype="<f4")
-    if len(samples) != AGENDA_SECONDS * SAMPLE_RATE:
-        raise ValueError("SVT gav mindre än två minuter avkodat ljud.")
+    duration = len(samples) / SAMPLE_RATE
+    logging.info("SVT Agenda: FFmpeg avkodade %.2f av %d sekunder.", duration, AGENDA_SECONDS)
+    if duration < 1:
+        raise ValueError(f"SVT gav bara {duration:.2f} s avkodat ljud.")
     return samples
 
 
@@ -217,7 +219,8 @@ def transcribe_agenda():
             return
         set_status("Laddar KB-Whisper för Agenda …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
-        for start in range(0, AGENDA_SECONDS, BLOCK_SECONDS):
+        duration = len(samples) / SAMPLE_RATE
+        for start in range(0, math.floor(duration), BLOCK_SECONDS):
             if stop.is_set():
                 break
             began = time.monotonic()
@@ -230,9 +233,15 @@ def transcribe_agenda():
                     "start": start, "transcript": text,
                     "elapsed": round(time.monotonic() - began, 1),
                 })
-        set_status("Stoppad" if stop.is_set() else "Agenda-test klart. Fyra ljudblock bearbetade.")
+        if stop.is_set():
+            set_status("Stoppad")
+        else:
+            set_status(f"Agenda-test klart. {len(agenda_blocks)} block, {duration:.2f} s avkodat ljud.")
     except ImportError:
         set_status("Installera requirements-svt.txt och försök igen.")
+    except ValueError as error:
+        logging.warning("Agenda-testet: %s", error)
+        set_status(str(error))
     except subprocess.CalledProcessError as error:
         logging.error("FFmpeg kunde inte avkoda SVT:s ljud (kod %s).", error.returncode)
         set_status("Kunde inte avkoda ljudspåret från SVT.")
