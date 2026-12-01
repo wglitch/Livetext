@@ -29,15 +29,25 @@ button { padding: .55rem .8rem; margin: .35rem .25rem .35rem 0; }
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
 const params = new URL(location.href).searchParams;
-const isP3 = params.get('channel') === 'p3';
-const channelName = isP3 ? 'P3' : 'P1';
-const streams = isP3 ? [
-  'https://ljud1-cdn.sr.se/lc/p3.m3u8',
-  'https://sverigesradio.se/topsy/direkt/srapi/164.hls',
-] : [
-  'https://ljud1-cdn.sr.se/lc/p1.m3u8',
-  'https://sverigesradio.se/topsy/direkt/srapi/132.hls',
-];
+const channels = new Map([
+  ['p1', ['P1', [
+    'https://ljud1-cdn.sr.se/lc/p1.m3u8',
+    'https://sverigesradio.se/topsy/direkt/srapi/132.hls',
+  ]]],
+  ['p3', ['P3', [
+    'https://ljud1-cdn.sr.se/lc/p3.m3u8',
+    'https://sverigesradio.se/topsy/direkt/srapi/164.hls',
+  ]]],
+  ['p4-stockholm', ['P4 Stockholm', [
+    'https://ljud1-cdn.sr.se/lc/p4sth.m3u8',
+    'https://sverigesradio.se/topsy/direkt/srapi/701.hls',
+  ]]],
+  ['p4-goteborg', ['P4 Göteborg', [
+    'https://ljud1-cdn.sr.se/lc/p4gbg.m3u8',
+    'https://sverigesradio.se/topsy/direkt/srapi/212.hls',
+  ]]],
+]);
+const [channelName, streams] = channels.get(params.get('channel')) || channels.get('p1');
 let sourceIndex = 0;
 let nativeHls = false;
 const audio = document.querySelector('#audio');
@@ -53,6 +63,8 @@ let timestamp = Date.parse(params.get('at') || '');
 let hls;
 let details;
 let replayPending = false;
+let replaySeeking = false;
+let previousMuted;
 let stopAt;
 const blockLength = 30_000;
 const blocks = document.querySelector('#blocks');
@@ -134,6 +146,11 @@ function updateLink() {
   replay.hidden = false;
 }
 
+function restoreReplayAudio() {
+  if (previousMuted !== undefined) audio.muted = previousMuted;
+  previousMuted = undefined;
+}
+
 function seekToMark() {
   if (!replayPending || (!nativeHls && !details) || !audio.seekable.length) return;
   replayPending = false;
@@ -152,12 +169,26 @@ function seekToMark() {
   }
   if (!available) {
     audio.pause();
-    status.textContent = 'Markeringen finns utanför spelarens sökbara ljud, eller så saknar strömmen användbara tidskoder.';
-    return;
+    restoreReplayAudio();
+    const earliest = nativeHls
+      ? nativeStart() + ranges.start(0) * 1000
+      : details.fragments.find(fragment => Number.isFinite(fragment.programDateTime))?.programDateTime;
+    status.textContent = timestamp < earliest
+      ? 'Ljudet är inte längre tillgängligt.'
+      : 'Ljudet kan inte spelas från den valda tidskoden.';
+    return false;
   }
+  replaySeeking = true;
   audio.currentTime = position;
   stopAt = position + 30;
+  if (!audio.seeking) finishReplaySeek();
   status.textContent = 'Spelar från ' + new Date(timestamp).toLocaleTimeString('sv-SE') + '.';
+}
+
+function finishReplaySeek() {
+  if (!replaySeeking) return;
+  replaySeeking = false;
+  restoreReplayAudio();
 }
 
 function nativeStart() {
@@ -176,22 +207,28 @@ function startNative() {
   hls = undefined;
   audio.src = streams[0];
   status.textContent = 'Provar webbläsarens inbyggda HLS-spelare …';
-  audio.play().catch(() => {
-    status.textContent = 'Tryck på ljudspelarens play-knapp för att fortsätta.';
+  audio.play().catch(error => {
+    if (error.name !== 'AbortError') status.textContent = 'Tryck på ljudspelarens play-knapp för att fortsätta.';
   });
 }
 
 function play(fromMark) {
   replayPending = fromMark;
+  replaySeeking = false;
   stopAt = undefined;
+  if (fromMark) {
+    previousMuted ??= audio.muted;
+    audio.muted = true;
+  } else {
+    restoreReplayAudio();
+  }
   if (nativeHls || (!window.Hls?.isSupported() && audio.canPlayType('application/vnd.apple.mpegurl'))) {
     if (!nativeHls) startNative();
     if (!fromMark && audio.seekable.length) {
       const end = audio.seekable.end(audio.seekable.length - 1);
       audio.currentTime = Math.max(audio.seekable.start(audio.seekable.length - 1), end - 5);
     }
-    audio.play().catch(() => {});
-    seekToMark();
+    if (seekToMark() !== false) audio.play().catch(() => {});
     return;
   }
   if (!window.Hls?.isSupported()) {
@@ -225,7 +262,7 @@ function play(fromMark) {
   }
   if (fromMark) {
     status.textContent = 'Söker efter markeringen i SR:s ström …';
-    seekToMark();
+    if (seekToMark() === false) return;
   } else if (Number.isFinite(hls.liveSyncPosition) && audio.seekable.length) {
     audio.currentTime = hls.liveSyncPosition;
   }
@@ -235,6 +272,7 @@ function play(fromMark) {
 }
 
 audio.addEventListener('loadedmetadata', seekToMark);
+audio.addEventListener('seeked', finishReplaySeek);
 audio.addEventListener('error', () => {
   if (nativeHls) status.textContent = 'Webbläsarens inbyggda spelare kunde inte spela ' + channelName + '-strömmen.';
 });
@@ -244,7 +282,7 @@ audio.addEventListener('timeupdate', () => {
   if (nativeHls && !audio.paused && !replayPending && mark.disabled && stopAt === undefined) {
     status.textContent = channelName + ' spelar, men webbläsaren lämnar ingen tidskod för att skapa en markering.';
   }
-  if (stopAt !== undefined && audio.currentTime >= stopAt) {
+  if (!replaySeeking && stopAt !== undefined && audio.currentTime >= stopAt) {
     audio.pause();
     stopAt = undefined;
   }

@@ -18,6 +18,10 @@ small { display: block; }
   <select id="channel">
     <option value="p1">P1</option>
     <option value="p3">P3</option>
+    <optgroup label="P4 Lokalt">
+      <option value="p4-stockholm">P4 Stockholm</option>
+      <option value="p4-goteborg">P4 Göteborg</option>
+    </optgroup>
   </select>
   <button id="start" disabled>Starta P1</button>
   <button id="stop" disabled>Stoppa</button>
@@ -30,6 +34,7 @@ small { display: block; }
 <script>
 const status = document.querySelector('#status');
 const channel = document.querySelector('#channel');
+const channelNames = new Map(Array.from(channel.options, option => [option.value, option.textContent]));
 const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
@@ -45,8 +50,8 @@ async function refresh() {
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
   const state = await response.json();
   if (selected !== channel.value) return;
-  start.textContent = 'Starta ' + selected.toUpperCase();
-  stop.textContent = state.active_channel ? 'Stoppa ' + state.active_channel.toUpperCase() : 'Stoppa';
+  start.textContent = 'Starta ' + channelNames.get(selected);
+  stop.textContent = state.active_channel ? 'Stoppa ' + channelNames.get(state.active_channel) : 'Stoppa';
   start.disabled = state.active;
   stop.disabled = !state.active || state.stopping;
   status.textContent = state.status;
@@ -107,8 +112,8 @@ async function control(action) {
 channel.onchange = () => {
   displayed.clear();
   blocks.replaceChildren();
-  heading.textContent = channel.value.toUpperCase() + ' · Transkribering';
-  start.textContent = 'Starta ' + channel.value.toUpperCase();
+  heading.textContent = channelNames.get(channel.value) + ' · Transkribering';
+  start.textContent = 'Starta ' + channelNames.get(channel.value);
 };
 start.onclick = () => control('start');
 stop.onclick = () => control('stop');

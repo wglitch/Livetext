@@ -29,7 +29,16 @@ CHANNELS = {
         "https://ljud1-cdn.sr.se/lc/p3.m3u8",
         "https://sverigesradio.se/topsy/direkt/srapi/164.hls",
     ),
+    "p4-stockholm": (
+        "https://ljud1-cdn.sr.se/lc/p4sth.m3u8",
+        "https://sverigesradio.se/topsy/direkt/srapi/701.hls",
+    ),
+    "p4-goteborg": (
+        "https://ljud1-cdn.sr.se/lc/p4gbg.m3u8",
+        "https://sverigesradio.se/topsy/direkt/srapi/212.hls",
+    ),
 }
+CHANNEL_LABELS = {"p4-stockholm": "P4 Stockholm", "p4-goteborg": "P4 Göteborg"}
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -142,7 +151,7 @@ def format_transcript(segments):
 
 def transcribe(channel):
     sources = CHANNELS[channel]
-    label = channel.upper()
+    label = CHANNEL_LABELS.get(channel, channel.upper())
     try:
         set_status("Laddar KB-Whisper …")
         model = WhisperModel(MODEL, device="cpu", compute_type="int8")
@@ -287,12 +296,12 @@ class Handler(BaseHTTPRequestHandler):
             elif request.path == "/start" and not active:
                 stop.clear()
                 active_channel = channel
-                status = f"Startar {channel.upper()} …"
+                status = f"Startar {CHANNEL_LABELS.get(channel, channel.upper())} …"
                 worker = threading.Thread(target=transcribe, args=(channel,), daemon=True)
                 worker.start()
             elif request.path == "/stop" and active:
                 stop.set()
-                status = f"Stoppar {active_channel.upper()} …"
+                status = f"Stoppar {CHANNEL_LABELS.get(active_channel, active_channel.upper())} …"
         self.send_body(response, "application/json", b"{}")
 
 
