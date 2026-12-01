@@ -7,11 +7,16 @@
 body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
 header { padding: .4rem 0; }
 #layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.5rem; align-items: start; }
-#player { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
+#sidebar { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
+#channel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#channel { max-width: 100%; }
+#status { margin: .35rem 0; }
+#player { margin-top: .55rem; }
 main { grid-column: 1; grid-row: 1; min-width: 0; }
 @media (max-width: 48rem) {
   #layout { display: block; }
-  #player { top: 0; }
+  #sidebar { top: 0; }
+  #sidebar button { padding: .35rem .65rem; }
 }
 button { padding: .55rem .8rem; }
 #blocks button, #blocks a, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
@@ -31,30 +36,34 @@ small { display: block; }
 </style>
 <header>
   <h1>Livetext</h1>
-  <label for="channel">Kanal</label>
-  <select id="channel">
-    <option value="p1">P1</option>
-    <option value="p3">P3</option>
-    <option value="ekot-direkt">Ekot sänder direkt</option>
-    <optgroup label="P4 Lokalt">
-      <option value="p4-stockholm">P4 Stockholm</option>
-      <option value="p4-goteborg">P4 Göteborg</option>
-    </optgroup>
-    <option value="testkanal">Testkanal</option>
-    <option value="svt-agenda">SVT Agenda (test)</option>
-  </select>
-  <button id="start" disabled>Starta P1</button>
-  <button id="stop" disabled>Stoppa</button>
-  <p id="status" role="status">Ansluter till Garageservern …</p>
 </header>
 <div id="layout">
-  <aside id="player" aria-label="Ljudspelare" hidden>
-    <audio id="audio" controls preload="none"></audio>
-    <div id="transport">
-      <button id="back" type="button" disabled>−15 sek</button>
-      <button id="forward" type="button" disabled>+15 sek</button>
+  <aside id="sidebar" aria-label="Kanal och uppspelning">
+    <div id="channel-controls">
+      <label for="channel">Kanal</label>
+      <select id="channel">
+        <option value="p1">P1</option>
+        <option value="p3">P3</option>
+        <option value="ekot-direkt">Ekot sänder direkt</option>
+        <optgroup label="P4 Lokalt">
+          <option value="p4-stockholm">P4 Stockholm</option>
+          <option value="p4-goteborg">P4 Göteborg</option>
+        </optgroup>
+        <option value="testkanal">Testkanal</option>
+        <option value="svt-agenda">SVT Agenda (test)</option>
+      </select>
+      <button id="start" disabled>Starta P1</button>
+      <button id="stop" disabled>Stoppa</button>
     </div>
-    <p id="player-status" role="status"></p>
+    <p id="status" role="status">Ansluter till Garageservern …</p>
+    <div id="player" aria-label="Ljudspelare" hidden>
+      <audio id="audio" controls preload="none"></audio>
+      <div id="transport">
+        <button id="back" type="button" disabled>−15 sek</button>
+        <button id="forward" type="button" disabled>+15 sek</button>
+      </div>
+      <p id="player-status" role="status"></p>
+    </div>
   </aside>
 <main>
   <h2 id="heading">P1 · Transkribering</h2>
