@@ -345,6 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                     "stopping": stop.is_set(),
                     "active_channel": active_channel if active else None,
                     "status": status,
+                    "sources": CHANNELS[channel],
                     "draft": draft if active and channel == TEST_CHANNEL and not stop.is_set() else None,
                     "blocks": [dict(row) for row in rows],
                 }

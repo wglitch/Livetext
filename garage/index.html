@@ -5,12 +5,16 @@
 <title>Livetext</title>
 <style>
 body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
-header { position: sticky; top: 0; background: Canvas; padding: .4rem 0; }
+header { z-index: 1; position: sticky; top: 0; background: Canvas; padding: .4rem 0; }
 button { padding: .55rem .8rem; }
 ol { list-style: none; padding: 0; }
 li { border-top: 1px solid #aaa; padding: .7rem 0; }
 li p { white-space: pre-wrap; margin: .3rem 0; }
 small { display: block; }
+#player audio { display: block; width: 100%; }
+#transport { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
+#player-status { margin: .25rem 0; min-height: 1.55em; }
+#blocks button { scroll-margin-top: 16rem; }
 #draft { border-top: 1px solid #aaa; color: GrayText; padding: .7rem 0; }
 #draft p { white-space: pre-wrap; margin: .3rem 0; }
 </style>
@@ -30,6 +34,14 @@ small { display: block; }
   <button id="start" disabled>Starta P1</button>
   <button id="stop" disabled>Stoppa</button>
   <p id="status" role="status">Ansluter till Garageservern …</p>
+  <div id="player" aria-label="Ljudspelare" hidden>
+    <audio id="audio" controls preload="none"></audio>
+    <div id="transport">
+      <button id="back" type="button" disabled>−15 sek</button>
+      <button id="forward" type="button" disabled>+15 sek</button>
+    </div>
+    <p id="player-status" role="status"></p>
+  </div>
 </header>
 <main>
   <h2 id="heading">P1 · Transkribering</h2>
@@ -39,6 +51,7 @@ small { display: block; }
     <p id="draft-text"></p>
   </section>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
 const status = document.querySelector('#status');
 const channel = document.querySelector('#channel');
@@ -50,9 +63,193 @@ const blocks = document.querySelector('#blocks');
 const draft = document.querySelector('#draft');
 const draftText = document.querySelector('#draft-text');
 const displayed = new Map();
+const player = document.querySelector('#player');
+const audio = document.querySelector('#audio');
+const playerStatus = document.querySelector('#player-status');
+const back = document.querySelector('#back');
+const forward = document.querySelector('#forward');
+let sourceKey;
+let sourceUrls = [];
+let sourceIndex = 0;
+let engine;
+let playlistDetails;
+let usingNative = false;
+let requestedTime = null;
+let seekingToBlock = false;
+let savedMute;
 const clock = new Intl.DateTimeFormat('sv-SE', {
   dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Stockholm'
 });
+
+function restoreSound() {
+  if (savedMute !== undefined) audio.muted = savedMute;
+  savedMute = undefined;
+}
+
+function updateSkipButtons() {
+  back.disabled = forward.disabled = !audio.seekable.length ||
+    requestedTime !== null || seekingToBlock;
+}
+
+function playbackError(message) {
+  requestedTime = null;
+  seekingToBlock = false;
+  audio.pause();
+  restoreSound();
+  updateSkipButtons();
+  playerStatus.textContent = message;
+  return false;
+}
+
+function nativeStart() {
+  return audio.getStartDate?.()?.getTime() ?? NaN;
+}
+
+function seekToBlock() {
+  if (requestedTime === null || (!usingNative && !playlistDetails) || !audio.seekable.length) return;
+  const time = requestedTime;
+  const ranges = audio.seekable;
+  const first = usingNative
+    ? nativeStart() + ranges.start(0) * 1000
+    : playlistDetails.fragments.find(fragment => Number.isFinite(fragment.programDateTime))?.programDateTime;
+  if (!Number.isFinite(first)) return playbackError('Strömmen saknar en användbar tidskod.');
+  if (time < first) return playbackError('Ljudet är inte längre tillgängligt.');
+
+  const fragment = playlistDetails?.fragments.find(part =>
+    time >= part.programDateTime && time < part.programDateTime + part.duration * 1000
+  );
+  const position = usingNative
+    ? (time - nativeStart()) / 1000
+    : fragment && fragment.start + (time - fragment.programDateTime) / 1000;
+  let available = false;
+  for (let index = 0; index < ranges.length; index++) {
+    if (position >= ranges.start(index) && position < ranges.end(index)) available = true;
+  }
+  if (!available) return playbackError('Ljudet kan inte spelas från den valda tidskoden.');
+
+  requestedTime = null;
+  seekingToBlock = true;
+  audio.currentTime = position;
+  if (!audio.seeking) finishSeek();
+  return true;
+}
+
+function finishSeek() {
+  if (!seekingToBlock) return;
+  seekingToBlock = false;
+  restoreSound();
+  updateSkipButtons();
+}
+
+function startAudio() {
+  audio.play().catch(error => {
+    if (error.name !== 'AbortError' && !audio.error) {
+      playerStatus.textContent = 'Tryck på ljudspelarens play-knapp för att fortsätta.';
+    }
+  });
+}
+
+function loadNative() {
+  engine?.destroy();
+  engine = undefined;
+  playlistDetails = undefined;
+  usingNative = true;
+  audio.src = sourceUrls[0];
+}
+
+function setupSource(key, urls) {
+  engine?.destroy();
+  engine = undefined;
+  audio.removeAttribute('src');
+  audio.load();
+  sourceKey = key;
+  sourceUrls = urls;
+  sourceIndex = 0;
+  playlistDetails = undefined;
+  usingNative = false;
+
+  if (window.Hls?.isSupported()) {
+    const current = new Hls();
+    engine = current;
+    current.on(Hls.Events.MEDIA_ATTACHED, () => current.loadSource(urls[sourceIndex]));
+    current.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
+      playlistDetails = data.details;
+      seekToBlock();
+    });
+    current.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && sourceIndex + 1 < urls.length) {
+        sourceIndex++;
+        playlistDetails = undefined;
+        current.loadSource(urls[sourceIndex]);
+      } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
+        loadNative();
+        startAudio();
+      } else {
+        sourceKey = undefined;
+        playbackError('Kunde inte spela ljudströmmen från SR.');
+      }
+    });
+    current.attachMedia(audio);
+  } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
+    loadNative();
+  } else {
+    sourceKey = undefined;
+    playbackError('Webbläsaren kan inte spela den här ljudströmmen.');
+  }
+}
+
+function playBlock(key, urls, time) {
+  player.hidden = false;
+  requestedTime = time;
+  seekingToBlock = false;
+  savedMute ??= audio.muted;
+  audio.muted = true;
+  updateSkipButtons();
+  playerStatus.textContent = channelNames.get(key) + ' · ' + clock.format(time);
+  if (sourceKey !== key) setupSource(key, urls);
+  if (!sourceKey) return;
+  if (seekToBlock() !== false) startAudio();
+}
+
+function skip(seconds) {
+  const ranges = audio.seekable;
+  if (!ranges.length || requestedTime !== null || seekingToBlock) return;
+  const target = audio.currentTime + seconds;
+  if (seconds > 0) {
+    for (let i = 0; i < ranges.length; i++) {
+      if (target < ranges.end(i)) {
+        audio.currentTime = Math.max(target, ranges.start(i));
+        return;
+      }
+    }
+    audio.currentTime = Math.max(ranges.start(ranges.length - 1), ranges.end(ranges.length - 1) - 0.1);
+  } else {
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      if (target >= ranges.start(i)) {
+        audio.currentTime = Math.min(target, Math.max(ranges.start(i), ranges.end(i) - 0.1));
+        return;
+      }
+    }
+    audio.currentTime = ranges.start(0);
+  }
+}
+
+for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'progress']) {
+  audio.addEventListener(event, () => {
+    seekToBlock();
+    updateSkipButtons();
+  });
+}
+audio.addEventListener('seeked', finishSeek);
+audio.addEventListener('error', () => {
+  if (usingNative) {
+    sourceKey = undefined;
+    playbackError('Kunde inte spela ljudströmmen från SR.');
+  }
+});
+back.onclick = () => skip(-15);
+forward.onclick = () => skip(15);
 
 async function refresh() {
   const selected = channel.value;
@@ -78,21 +275,16 @@ async function refresh() {
   for (const block of state.blocks) {
     if (displayed.has(block.start)) continue;
     const date = new Date(block.start * 1000);
-    const player = new URL('https://wglitch.github.io/Livetext/experiments/sr-playback/');
-    player.searchParams.set('at', date.toISOString());
-    const playbackChannel = selected === 'testkanal' ? 'p3' : selected;
-    if (playbackChannel !== 'p1') player.searchParams.set('channel', playbackChannel);
     const row = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = player;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.textContent = 'Lyssna 30 s · ' + clock.format(date);
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.textContent = '▶ Lyssna · ' + clock.format(date);
+    play.onclick = () => playBlock(selected, state.sources, date.getTime());
     const text = document.createElement('p');
     text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
     const timing = document.createElement('small');
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s · Eftersläpning ' + block.delay + ' s';
-    row.append(link);
+    row.append(play);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
     } else {
