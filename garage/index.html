@@ -4,11 +4,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Livetext</title>
 <style>
-body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
-header { z-index: 1; position: sticky; top: 0; background: Canvas; padding: .4rem 0; }
+body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
+header { padding: .4rem 0; }
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.5rem; align-items: start; }
+#player { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
+main { grid-column: 1; grid-row: 1; min-width: 0; }
+@media (max-width: 48rem) {
+  #layout { display: block; }
+  #player { top: 0; }
+}
 button { padding: .55rem .8rem; }
+#blocks button, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
+#transport button:disabled { cursor: default; }
 ol { list-style: none; padding: 0; }
-li { border-top: 1px solid #aaa; padding: .7rem 0; }
+li { border: 2px solid transparent; border-top-color: #aaa; border-radius: .7rem; padding: .7rem; }
+li[aria-current="true"] { border-color: #188044; background: color-mix(in srgb, Canvas 92%, #188044); }
 li p { white-space: pre-wrap; margin: .3rem 0; }
 small { display: block; }
 #player audio { display: block; width: 100%; }
@@ -34,15 +44,16 @@ small { display: block; }
   <button id="start" disabled>Starta P1</button>
   <button id="stop" disabled>Stoppa</button>
   <p id="status" role="status">Ansluter till Garageservern …</p>
-  <div id="player" aria-label="Ljudspelare" hidden>
+</header>
+<div id="layout">
+  <aside id="player" aria-label="Ljudspelare" hidden>
     <audio id="audio" controls preload="none"></audio>
     <div id="transport">
       <button id="back" type="button" disabled>−15 sek</button>
       <button id="forward" type="button" disabled>+15 sek</button>
     </div>
     <p id="player-status" role="status"></p>
-  </div>
-</header>
+  </aside>
 <main>
   <h2 id="heading">P1 · Transkribering</h2>
   <ol id="blocks"></ol>
@@ -51,6 +62,7 @@ small { display: block; }
     <p id="draft-text"></p>
   </section>
 </main>
+</div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
 <script>
 const status = document.querySelector('#status');
@@ -77,6 +89,8 @@ let usingNative = false;
 let requestedTime = null;
 let seekingToBlock = false;
 let savedMute;
+let canTrackPlayback = false;
+let highlightedRow;
 const clock = new Intl.DateTimeFormat('sv-SE', {
   dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Stockholm'
 });
@@ -92,6 +106,8 @@ function updateSkipButtons() {
 }
 
 function playbackError(message) {
+  canTrackPlayback = false;
+  updatePlayingBlock();
   requestedTime = null;
   seekingToBlock = false;
   audio.pause();
@@ -103,6 +119,24 @@ function playbackError(message) {
 
 function nativeStart() {
   return audio.getStartDate?.()?.getTime() ?? NaN;
+}
+
+function updatePlayingBlock() {
+  let row;
+  if (canTrackPlayback && sourceKey === channel.value) {
+    const position = audio.currentTime;
+    const fragment = playlistDetails?.fragments.find(part =>
+      Number.isFinite(part.programDateTime) && position >= part.start && position < part.start + part.duration
+    );
+    const time = usingNative
+      ? nativeStart() + position * 1000
+      : fragment && fragment.programDateTime + (position - fragment.start) * 1000;
+    if (Number.isFinite(time)) row = displayed.get(Math.floor(time / 30000) * 30);
+  }
+  if (row === highlightedRow) return;
+  highlightedRow?.removeAttribute('aria-current');
+  row?.setAttribute('aria-current', 'true');
+  highlightedRow = row;
 }
 
 function seekToBlock() {
@@ -137,8 +171,10 @@ function seekToBlock() {
 function finishSeek() {
   if (!seekingToBlock) return;
   seekingToBlock = false;
+  canTrackPlayback = true;
   restoreSound();
   updateSkipButtons();
+  updatePlayingBlock();
 }
 
 function startAudio() {
@@ -201,6 +237,8 @@ function setupSource(key, urls) {
 
 function playBlock(key, urls, time) {
   player.hidden = false;
+  canTrackPlayback = false;
+  updatePlayingBlock();
   requestedTime = time;
   seekingToBlock = false;
   savedMute ??= audio.muted;
@@ -239,9 +277,13 @@ for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'progress
   audio.addEventListener(event, () => {
     seekToBlock();
     updateSkipButtons();
+    updatePlayingBlock();
   });
 }
-audio.addEventListener('seeked', finishSeek);
+audio.addEventListener('seeked', () => {
+  finishSeek();
+  updatePlayingBlock();
+});
 audio.addEventListener('error', () => {
   if (usingNative) {
     sourceKey = undefined;
@@ -299,6 +341,7 @@ async function refresh() {
   const draftChanged = draftText.textContent !== preview;
   if (draftChanged) draftText.textContent = preview;
   draft.hidden = !preview;
+  updatePlayingBlock();
   if (follow && (added || draftChanged)) window.scrollTo(0, document.documentElement.scrollHeight);
 }
 
@@ -325,6 +368,7 @@ async function control(action) {
 channel.onchange = () => {
   displayed.clear();
   blocks.replaceChildren();
+  updatePlayingBlock();
   draft.hidden = true;
   draftText.textContent = '';
   heading.textContent = channelNames.get(channel.value) + ' · Transkribering';
