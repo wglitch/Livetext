@@ -63,6 +63,7 @@ small { display: block; }
         <option value="sample">Snabbprov</option>
       </select>
     </div>
+    <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
   <section aria-labelledby="job-list-heading">
@@ -325,12 +326,24 @@ const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
 let starting = false;
+let activeJobs = [];
+let maxRadioJobs = 2;
 
 function selectOption(list, entry) {
   const option = document.createElement('option');
   option.value = entry.key;
   option.textContent = entry.label;
   list.append(option);
+}
+
+function updateAvailability() {
+  const hasSvt = activeJobs.some(job => job.channel === 'svt-test');
+  const full = activeJobs.length >= maxRadioJobs;
+  channel.disabled = hasSvt || full || starting;
+  start.disabled = !catalogLoaded || channel.disabled ||
+    (channel.value === 'svt-test' && activeJobs.length > 0);
+  start.textContent = activeJobs.some(job => job.channel === channel.value) ? 'Öppna' : 'Starta';
+  return hasSvt || full || (channel.value === 'svt-test' && activeJobs.length > 0);
 }
 
 async function refreshHome() {
@@ -345,7 +358,8 @@ async function refreshHome() {
     channel.append(regional);
     catalogLoaded = true;
   }
-  const active = state.jobs.some(job => job.ended === null);
+  activeJobs = state.jobs.filter(job => job.ended === null);
+  maxRadioJobs = state.max_radio_jobs;
   const rows = document.createDocumentFragment();
   for (const job of state.jobs) {
     const row = document.createElement('li');
@@ -367,10 +381,10 @@ async function refreshHome() {
     jobList.dataset.signature = signature;
   }
   document.querySelector('#empty-jobs').hidden = state.jobs.length > 0;
-  channel.disabled = active || starting;
-  start.disabled = active || starting;
-  if (active) homeStatus.textContent = 'Öppna det pågående jobbet i listan.';
-  else if (homeStatus.textContent === 'Öppna det pågående jobbet i listan.') homeStatus.textContent = '';
+  updateAvailability();
+  document.querySelector('#slots').textContent = activeJobs.some(job => job.channel === 'svt-test')
+    ? 'Ett SVT-jobb pågår.'
+    : activeJobs.length + ' av ' + maxRadioJobs + ' radiojobb pågår.';
 }
 
 async function refreshJob() {
@@ -441,11 +455,18 @@ async function poll() {
   if (again) setTimeout(poll, 3000);
 }
 
-channel.onchange = () => { svtControls.hidden = channel.value !== 'svt-test'; };
+channel.onchange = () => {
+  svtControls.hidden = channel.value !== 'svt-test';
+  homeStatus.textContent = '';
+  if (updateAvailability() && channel.value === 'svt-test' && activeJobs.length) {
+    homeStatus.textContent = 'Stoppa radiojobben innan du startar SVT.';
+  }
+};
 document.querySelector('#new-job').onsubmit = async event => {
   event.preventDefault();
   starting = true;
-  start.disabled = true;
+  homeStatus.textContent = '';
+  updateAvailability();
   try {
     const query = new URLSearchParams({channel: channel.value});
     if (channel.value === 'svt-test') {
@@ -456,12 +477,12 @@ document.querySelector('#new-job').onsubmit = async event => {
       method: 'POST', headers: {'X-Livetext': '1'},
     });
     const data = await response.json();
-    if (!response.ok && response.status !== 409) throw new Error(data.error || 'Kunde inte starta.');
+    if (!response.ok && !(response.status === 409 && data.job)) throw new Error(data.error || 'Kunde inte starta.');
     location.assign('/?job=' + data.job);
   } catch (error) {
     homeStatus.textContent = error.message;
     starting = false;
-    start.disabled = false;
+    updateAvailability();
   }
 };
 stop.onclick = async () => {

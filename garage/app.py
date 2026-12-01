@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,20 +86,60 @@ SAMPLE_RATE = 16000
 RETENTION = 48 * 3600
 PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
-stop = threading.Event()
-worker = None
-active_job = None
-status = "Stoppad"
+MAX_RADIO_JOBS = 2
+active_jobs = {}
+model_lock = threading.Lock()
+model = None
+inference = threading.Condition()
+waiting_blocks = set()
+inferencing = False
+
+
+@dataclass
+class ActiveJob:
+    channel: str
+    stop: threading.Event = field(default_factory=threading.Event)
+    status: str = "Startar …"
 
 
 class UnusableBlock(Exception):
     pass
 
 
-def set_status(message):
-    global status
+def set_status(job, message):
     with lock:
-        status = message
+        if not job.stop.is_set():
+            job.status = message
+
+
+def get_model():
+    global model
+    with model_lock:
+        if model is None:
+            model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+        return model
+
+
+def recognize_radio(model, samples, start, job_id, stop):
+    global inferencing
+    ticket = (start, job_id)
+    with inference:
+        waiting_blocks.add(ticket)
+        try:
+            while not stop.is_set() and (inferencing or ticket != min(waiting_blocks)):
+                inference.wait(timeout=0.25)
+            if stop.is_set():
+                return None
+            inferencing = True
+        finally:
+            waiting_blocks.remove(ticket)
+            inference.notify_all()
+    try:
+        return recognize(model, samples)
+    finally:
+        with inference:
+            inferencing = False
+            inference.notify_all()
 
 
 def fetch(url):
@@ -269,7 +310,7 @@ def read_svt_sample(media_url, start):
     return samples
 
 
-def stream_svt_blocks(media_url):
+def stream_svt_blocks(media_url, stop):
     with subprocess.Popen(svt_decode_command(media_url), stdout=subprocess.PIPE) as process:
         try:
             start = 0
@@ -293,20 +334,21 @@ def stream_svt_blocks(media_url):
                     process.wait()
 
 
-def transcribe_svt(job_id, url, full_program=False):
+def transcribe_svt(job_id, job, url, full_program=False):
+    stop = job.stop
     try:
-        set_status("Läser avsnittet på SVT Play …")
+        set_status(job, "Läser avsnittet på SVT Play …")
         media_url, duration, title = svt_media(url)
         with sqlite3.connect(DATABASE) as db:
             db.execute('UPDATE jobs SET title = ? WHERE id = ?', (title, job_id))
         if stop.is_set():
-            set_status("Stoppad")
+            set_status(job, "Stoppad")
             return
-        set_status("Laddar KB-Whisper för SVT …")
-        model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+        set_status(job, "Laddar KB-Whisper för SVT …")
+        model = get_model()
         offsets = svt_sample_offsets(duration)
         if full_program:
-            audio_blocks = stream_svt_blocks(media_url)
+            audio_blocks = stream_svt_blocks(media_url, stop)
         else:
             audio_blocks = ((start, read_svt_sample(media_url, start)) for start in offsets)
         decoded_until = 0
@@ -316,11 +358,11 @@ def transcribe_svt(job_id, url, full_program=False):
                 if stop.is_set():
                     break
                 if full_program:
-                    set_status(f"Bearbetar hela programmet · block {index} …")
+                    set_status(job, f"Bearbetar hela programmet · block {index} …")
                 else:
                     if index > len(offsets):
                         break
-                    set_status(f"Bearbetar SVT-prov {index} av {len(offsets)} …")
+                    set_status(job, f"Bearbetar SVT-prov {index} av {len(offsets)} …")
                 began = time.monotonic()
                 block = next(audio_blocks, None)
                 if block is None or stop.is_set():
@@ -334,26 +376,26 @@ def transcribe_svt(job_id, url, full_program=False):
                 completed += 1
                 decoded_until = start + seconds
         if stop.is_set():
-            set_status("Stoppad")
+            set_status(job, "Stoppad")
         elif not completed:
-            set_status("SVT gav inget avkodat ljud.")
+            set_status(job, "SVT gav inget avkodat ljud.")
         elif full_program and decoded_until < duration - 2:
-            set_status(f"Ljudströmmen tog slut vid {decoded_until:.1f} av {duration:.1f} s. Delresultatet visas.")
+            set_status(job, f"Ljudströmmen tog slut vid {decoded_until:.1f} av {duration:.1f} s. Delresultatet visas.")
         elif full_program:
-            set_status(f"Programmet är klart. {completed} block bearbetade.")
+            set_status(job, f"Programmet är klart. {completed} block bearbetade.")
         else:
-            set_status(f"SVT-test klart. {completed} prov bearbetade.")
+            set_status(job, f"SVT-test klart. {completed} prov bearbetade.")
     except ImportError:
-        set_status("Installera requirements-svt.txt och försök igen.")
+        set_status(job, "Installera requirements-svt.txt och försök igen.")
     except ValueError as error:
         logging.warning("SVT-testet: %s", error)
-        set_status(str(error))
+        set_status(job, str(error))
     except subprocess.CalledProcessError as error:
         logging.error("FFmpeg kunde inte avkoda SVT:s ljud (kod %s).", error.returncode)
-        set_status("Kunde inte avkoda ljudspåret från SVT.")
+        set_status(job, "Kunde inte avkoda ljudspåret från SVT.")
     except Exception as error:
         logging.error("SVT-testet misslyckades: %s", error)
-        set_status("SVT-testet misslyckades. Se serverloggen för detaljer.")
+        set_status(job, "SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
 def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False):
@@ -366,14 +408,16 @@ def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, musi
         db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
 
 
-def transcribe_radio(job_id, channel):
+def transcribe_radio(job_id, job):
+    channel = job.channel
+    stop = job.stop
     from music_filter import MusicFilter
 
     sources = CHANNELS[channel]
     label = CHANNEL_LABELS[channel]
-    set_status("Laddar musikfiltret och KB-Whisper …")
+    set_status(job, "Laddar musikfiltret och KB-Whisper …")
     music_filter = MusicFilter()
-    model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+    model = get_model()
     source_index = 0
     media_url = sources[0]
     start = None
@@ -397,50 +441,49 @@ def transcribe_radio(job_id, channel):
                 start = latest
 
             began = time.monotonic()
-            set_status(f"Transkriberar {label} …")
+            set_status(job, f"Transkriberar {label} …")
             samples = read_block(parts, start)
             music_filtered = music_filter.is_music_only(samples)
-            transcript = "" if music_filtered else recognize(model, samples)
+            transcript = "" if music_filtered else recognize_radio(model, samples, start, job_id, stop)
             if stop.is_set():
                 break
             elapsed = round(time.monotonic() - began, 1)
             delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
             save_block(job_id, start, transcript, elapsed, delay=delay, music_filtered=music_filtered)
-            set_status(f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
+            set_status(job, f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
             start += BLOCK_SECONDS
         except UnusableBlock as error:
             logging.warning("%s", error)
-            set_status(str(error))
+            set_status(job, str(error))
             start += BLOCK_SECONDS
             stop.wait(2)
         except Exception:
             logging.exception("%s-blocket kunde inte behandlas", label)
-            set_status("Tillfälligt fel. Försöker igen …")
+            set_status(job, "Tillfälligt fel. Försöker igen …")
             source_index = (source_index + 1) % len(sources)
             media_url = sources[source_index]
             stop.wait(5)
-    set_status("Stoppad")
+    set_status(job, "Stoppad")
 
 
-def run_job(job_id, channel, svt_url, full_program):
-    global active_job
+def run_job(job_id, job, svt_url, full_program):
     try:
-        if channel == SVT_TEST:
-            transcribe_svt(job_id, svt_url, full_program)
+        if job.channel == SVT_TEST:
+            transcribe_svt(job_id, job, svt_url, full_program)
         else:
-            transcribe_radio(job_id, channel)
+            transcribe_radio(job_id, job)
     except ImportError:
         logging.exception("Ett beroende saknas")
-        set_status("Installera paketen från requirements.txt och starta om Livetext.")
+        set_status(job, "Installera paketen från requirements.txt och starta om Livetext.")
     except Exception:
         logging.exception("Transkriberingen kunde inte starta")
-        set_status("Transkriberingen kunde inte starta. Se serverloggen.")
+        set_status(job, "Transkriberingen kunde inte starta. Se serverloggen.")
     finally:
         with lock:
             with sqlite3.connect(DATABASE) as db:
                 db.execute("UPDATE jobs SET ended = ?, status = ? WHERE id = ?",
-                           (time.time(), "Stoppad" if stop.is_set() else status, job_id))
-            active_job = None
+                           (time.time(), "Stoppad" if job.stop.is_set() else job.status, job_id))
+            active_jobs.pop(job_id, None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -487,6 +530,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).fetchall()
                 payload = {
                     "jobs": [dict(row) for row in jobs],
+                    "max_radio_jobs": MAX_RADIO_JOBS,
                     "channels": [
                         {"key": key, "label": CHANNEL_LABELS[key]}
                         for key in ("p1", "p3", "ekot-direkt", SVT_TEST)
@@ -501,12 +545,12 @@ class Handler(BaseHTTPRequestHandler):
                 if job is None:
                     payload = None
                 else:
-                    active = job["ended"] is None and job["id"] == active_job
+                    running = active_jobs.get(job["id"])
                     payload = {
                         "job": dict(job),
-                        "active": active,
-                        "stopping": active and stop.is_set(),
-                        "status": status if active else job["status"],
+                        "active": running is not None,
+                        "stopping": running is not None and running.stop.is_set(),
+                        "status": running.status if running is not None else job["status"],
                         "sources": CHANNELS.get(job["channel"], ()),
                         "episode_url": job["episode_url"],
                         "blocks": [dict(row) for row in db.execute(
@@ -519,7 +563,6 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(200, payload)
 
     def do_POST(self):
-        global worker, status, active_job
         if not self.authorized():
             return
         if self.headers.get("X-Livetext") != "1":
@@ -532,10 +575,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if request.path == "/stop":
             with lock:
-                active = active_job is not None
-                if active and query.get("job") == [str(active_job)]:
-                    stop.set()
-                    status = "Stoppar transkriberingen …"
+                requested = query.get("job", [""])[0]
+                for job_id, job in active_jobs.items():
+                    if requested == str(job_id):
+                        job.stop.set()
+                        job.status = "Stoppar transkriberingen …"
+                        break
             self.json_response(200, {})
             return
         channel = query.get("channel", ["p1"])[0]
@@ -549,26 +594,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(400, {"error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."})
                 return
         with lock:
-            active = active_job is not None
-            if active:
-                job_id = active_job
+            same_channel = next((job_id for job_id, job in active_jobs.items()
+                                 if job.channel == channel), None)
+            svt_running = any(job.channel == SVT_TEST for job in active_jobs.values())
+            if same_channel is not None and channel != SVT_TEST:
+                response, payload = 409, {"job": same_channel}
+            elif active_jobs and (channel == SVT_TEST or svt_running):
+                response, payload = 409, {"error": "SVT-jobb körs separat. Vänta tills pågående jobb är klara."}
+            elif len(active_jobs) >= MAX_RADIO_JOBS:
+                response, payload = 409, {"error": "Två radiokanaler kör redan."}
             else:
                 now = time.time()
-                status = "Startar …"
+                job = ActiveJob(channel)
                 with sqlite3.connect(DATABASE) as db:
                     job_id = db.execute(
                         "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "
                         "VALUES (?, ?, ?, ?, ?, ?)",
-                        (channel, CHANNEL_LABELS[channel], now, now, status, svt_url),
+                        (channel, CHANNEL_LABELS[channel], now, now, job.status, svt_url),
                     ).lastrowid
-                stop.clear()
-                active_job = job_id
-                worker = threading.Thread(
-                    target=run_job, args=(job_id, channel, svt_url, query.get("mode") != ["sample"]),
+                active_jobs[job_id] = job
+                threading.Thread(
+                    target=run_job, args=(job_id, job, svt_url, query.get("mode") != ["sample"]),
                     daemon=True,
-                )
-                worker.start()
-        self.json_response(409 if active else 201, {"job": job_id})
+                ).start()
+                response, payload = 201, {"job": job_id}
+        self.json_response(response, payload)
 
 
 def init_database(db):
