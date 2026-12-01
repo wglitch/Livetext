@@ -338,12 +338,21 @@ function selectOption(list, entry) {
 
 function updateAvailability() {
   const hasSvt = activeJobs.some(job => job.channel === 'svt-test');
+  const existing = activeJobs.find(job => job.channel === channel.value);
+  const wantsSvt = channel.value === 'svt-test';
   const full = activeJobs.length >= maxRadioJobs;
-  channel.disabled = hasSvt || full || starting;
-  start.disabled = !catalogLoaded || channel.disabled ||
-    (channel.value === 'svt-test' && activeJobs.length > 0);
-  start.textContent = activeJobs.some(job => job.channel === channel.value) ? 'Öppna' : 'Starta';
-  return hasSvt || full || (channel.value === 'svt-test' && activeJobs.length > 0);
+
+  channel.disabled = !catalogLoaded || starting;
+  start.textContent = existing ? 'Öppna' : 'Starta';
+  start.disabled = channel.disabled ||
+    (!existing && (hasSvt || full || (wantsSvt && activeJobs.length > 0)));
+
+  const slots = document.querySelector('#slots');
+  slots.textContent = hasSvt ? 'Ett SVT-jobb pågår.' :
+    activeJobs.length + ' av ' + maxRadioJobs + ' radiojobb pågår.';
+  if (wantsSvt && activeJobs.length && !hasSvt) {
+    slots.textContent += ' Stoppa radiojobben innan du startar SVT.';
+  }
 }
 
 async function refreshHome() {
@@ -382,9 +391,6 @@ async function refreshHome() {
   }
   document.querySelector('#empty-jobs').hidden = state.jobs.length > 0;
   updateAvailability();
-  document.querySelector('#slots').textContent = activeJobs.some(job => job.channel === 'svt-test')
-    ? 'Ett SVT-jobb pågår.'
-    : activeJobs.length + ' av ' + maxRadioJobs + ' radiojobb pågår.';
 }
 
 async function refreshJob() {
@@ -458,12 +464,15 @@ async function poll() {
 channel.onchange = () => {
   svtControls.hidden = channel.value !== 'svt-test';
   homeStatus.textContent = '';
-  if (updateAvailability() && channel.value === 'svt-test' && activeJobs.length) {
-    homeStatus.textContent = 'Stoppa radiojobben innan du startar SVT.';
-  }
+  updateAvailability();
 };
 document.querySelector('#new-job').onsubmit = async event => {
   event.preventDefault();
+  const existing = activeJobs.find(job => job.channel === channel.value);
+  if (existing) {
+    location.assign('/?job=' + existing.id);
+    return;
+  }
   starting = true;
   homeStatus.textContent = '';
   updateAvailability();
