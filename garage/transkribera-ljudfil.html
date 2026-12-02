@@ -39,18 +39,19 @@
     </section>
   </main>
   <script id="worker-source" type="text/plain">
-    import { env, pipeline } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2';
-    env.allowLocalModels = false;
-    env.backends.onnx.wasm.numThreads = 1;
-
     let transcriber;
     self.onmessage = async ({ data: samples }) => {
       try {
         self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
-        transcriber ??= await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', {
-          device: 'wasm',
-          dtype: 'q8',
-        });
+        if (!transcriber) {
+          const { env, pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js');
+          env.allowLocalModels = false;
+          env.backends.onnx.wasm.numThreads = 1;
+          transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', {
+            device: 'wasm',
+            dtype: 'q8',
+          });
+        }
         self.postMessage({ progress: 'Transkriberar ljudet …' });
         const result = await transcriber(samples, {
           language: 'swedish',
@@ -59,7 +60,8 @@
           stride_length_s: 5,
         });
         self.postMessage({ text: result.text.trim() });
-      } catch {
+      } catch (error) {
+        console.error('Livetext: local transcription failed', error);
         self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
       }
     };
@@ -149,7 +151,8 @@
           result.hidden = !data.text;
           status.textContent = data.text ? 'Transkriberingen är klar.' : 'Inget tal hittades i filen.';
         };
-        task.onerror = () => {
+        task.onerror = error => {
+          console.error('Livetext: transcription worker failed', error.message);
           if (current !== runId) return;
           task.terminate();
           worker = undefined;
