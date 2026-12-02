@@ -86,7 +86,7 @@ SAMPLE_RATE = 16000
 RETENTION = 48 * 3600
 PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
-MAX_RADIO_JOBS = 3
+MAX_ACTIVE_JOBS = 3
 active_jobs = {}
 model_lock = threading.Lock()
 model = None
@@ -120,17 +120,30 @@ def get_model():
         return model
 
 
-def recognize_radio(model, samples, start, job_id, stop):
+def recognize_block(model, samples, job_id, stop):
     global inferencing
-    ticket = (start, job_id)
+    ticket = (time.monotonic_ns(), job_id)
     with inference:
         waiting_blocks.add(ticket)
         try:
-            while not stop.is_set() and (inferencing or ticket != min(waiting_blocks)):
+            while not stop.is_set():
+                if not inferencing:
+                    with lock:
+                        primary = next(
+                            (active_id for active_id, job in active_jobs.items()
+                             if not job.stop.is_set()),
+                            None,
+                        )
+                        next_ticket = min(
+                            waiting_blocks,
+                            key=lambda pending: (pending[1] != primary, pending),
+                        )
+                        if ticket == next_ticket:
+                            inferencing = True
+                            break
                 inference.wait(timeout=0.25)
-            if stop.is_set():
+            else:
                 return None
-            inferencing = True
         finally:
             waiting_blocks.remove(ticket)
             inference.notify_all()
@@ -259,19 +272,23 @@ def svt_media(url):
         "cachedir": False,
     }) as extractor:
         info = extractor.extract_info(url, download=False, ie_key="SVTPlay")
-    if info.get("has_drm") or info.get("is_live"):
-        raise ValueError("Välj ett inspelat avsnitt som går att spela på SVT Play.")
+    if info.get("has_drm"):
+        raise ValueError("SVT-sändningen är DRM-skyddad.")
+    live_status = info.get("live_status")
+    if live_status == "is_upcoming":
+        raise ValueError("SVT-sändningen har inte börjat än.")
+    is_live = bool(info.get("is_live") or live_status == "is_live")
     media_url = info.get("url") or ""
     if urlsplit(media_url).scheme != "https":
         raise ValueError("SVT gav ingen spelbar ljudadress.")
     duration = info.get("duration") or 0
-    if not math.isfinite(duration) or duration < 1:
+    if not is_live and (not math.isfinite(duration) or duration < 1):
         raise ValueError("Kunde inte läsa avsnittets längd från SVT.")
     title = info.get('title') or 'SVT Play'
     series = info.get('series')
     if series and series.casefold() not in title.casefold():
         title = f'{series} – {title}'
-    return media_url, duration, title
+    return media_url, duration, title, is_live
 
 
 def svt_sample_offsets(duration):
@@ -312,11 +329,28 @@ def read_svt_sample(media_url, start):
 
 def stream_svt_blocks(media_url, stop):
     with subprocess.Popen(svt_decode_command(media_url), stdout=subprocess.PIPE) as process:
+        finished = threading.Event()
+
+        def stop_decoder():
+            while not finished.wait(0.25):
+                if stop.is_set():
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                    return
+
+        watcher = threading.Thread(target=stop_decoder, daemon=True)
+        watcher.start()
         try:
             start = 0
             block_bytes = BLOCK_SECONDS * SAMPLE_RATE * 4
             while not stop.is_set():
                 data = process.stdout.read(block_bytes)
+                if stop.is_set():
+                    break
                 if not data:
                     code = process.wait(timeout=20)
                     if code:
@@ -325,6 +359,8 @@ def stream_svt_blocks(media_url, stop):
                 yield start, np.frombuffer(data, dtype="<f4")
                 start += BLOCK_SECONDS
         finally:
+            finished.set()
+            watcher.join()
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -338,7 +374,7 @@ def transcribe_svt(job_id, job, url, full_program=False):
     stop = job.stop
     try:
         set_status(job, "Läser avsnittet på SVT Play …")
-        media_url, duration, title = svt_media(url)
+        media_url, duration, title, is_live = svt_media(url)
         with sqlite3.connect(DATABASE) as db:
             db.execute('UPDATE jobs SET title = ? WHERE id = ?', (title, job_id))
         if stop.is_set():
@@ -346,7 +382,8 @@ def transcribe_svt(job_id, job, url, full_program=False):
             return
         set_status(job, "Laddar KB-Whisper för SVT …")
         model = get_model()
-        offsets = svt_sample_offsets(duration)
+        full_program = full_program or is_live
+        offsets = [] if full_program else svt_sample_offsets(duration)
         if full_program:
             audio_blocks = stream_svt_blocks(media_url, stop)
         else:
@@ -357,7 +394,9 @@ def transcribe_svt(job_id, job, url, full_program=False):
             for index in itertools.count(1):
                 if stop.is_set():
                     break
-                if full_program:
+                if is_live:
+                    set_status(job, f"Transkriberar SVT live · block {index} …")
+                elif full_program:
                     set_status(job, f"Bearbetar hela programmet · block {index} …")
                 else:
                     if index > len(offsets):
@@ -368,7 +407,7 @@ def transcribe_svt(job_id, job, url, full_program=False):
                 if block is None or stop.is_set():
                     break
                 start, samples = block
-                text = recognize(model, samples)
+                text = recognize_block(model, samples, job_id, stop)
                 seconds = len(samples) / SAMPLE_RATE
                 if stop.is_set():
                     break
@@ -379,6 +418,8 @@ def transcribe_svt(job_id, job, url, full_program=False):
             set_status(job, "Stoppad")
         elif not completed:
             set_status(job, "SVT gav inget avkodat ljud.")
+        elif is_live:
+            set_status(job, f"SVT:s liveström tog slut. {completed} block bearbetade.")
         elif full_program and decoded_until < duration - 2:
             set_status(job, f"Ljudströmmen tog slut vid {decoded_until:.1f} av {duration:.1f} s. Delresultatet visas.")
         elif full_program:
@@ -444,7 +485,7 @@ def transcribe_radio(job_id, job):
             set_status(job, f"Transkriberar {label} …")
             samples = read_block(parts, start)
             music_filtered = music_filter.is_music_only(samples)
-            transcript = "" if music_filtered else recognize_radio(model, samples, start, job_id, stop)
+            transcript = "" if music_filtered else recognize_block(model, samples, job_id, stop)
             if stop.is_set():
                 break
             elapsed = round(time.monotonic() - began, 1)
@@ -530,7 +571,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).fetchall()
                 payload = {
                     "jobs": [dict(row) for row in jobs],
-                    "max_radio_jobs": MAX_RADIO_JOBS,
+                    "max_radio_jobs": MAX_ACTIVE_JOBS,
                     "channels": [
                         {"key": key, "label": CHANNEL_LABELS[key]}
                         for key in ("p1", "p3", "ekot-direkt", SVT_TEST)
@@ -599,13 +640,10 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             same_channel = next((job_id for job_id, job in active_jobs.items()
                                  if job.channel == channel), None)
-            svt_running = any(job.channel == SVT_TEST for job in active_jobs.values())
-            if same_channel is not None and channel != SVT_TEST:
+            if same_channel is not None:
                 response, payload = 409, {"job": same_channel}
-            elif active_jobs and (channel == SVT_TEST or svt_running):
-                response, payload = 409, {"error": "SVT-jobb körs separat. Vänta tills pågående jobb är klara."}
-            elif len(active_jobs) >= MAX_RADIO_JOBS:
-                response, payload = 409, {"error": f"{MAX_RADIO_JOBS} radiokanaler kör redan."}
+            elif len(active_jobs) >= MAX_ACTIVE_JOBS:
+                response, payload = 409, {"error": f"{MAX_ACTIVE_JOBS} källor kör redan."}
             else:
                 now = time.time()
                 job = ActiveJob(channel)

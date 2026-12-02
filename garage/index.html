@@ -63,7 +63,7 @@ small { display: block; }
       <button id="start" type="submit" disabled>Starta</button>
     </div>
     <div id="svt-controls" hidden>
-      <label for="svt-url">Avsnittslänk från SVT Play</label>
+      <label for="svt-url">Länk till livesändning eller avsnitt på SVT Play</label>
       <input id="svt-url" type="url" autocomplete="off" placeholder="https://www.svtplay.se/video/…">
       <label for="svt-mode">Bearbetning</label>
       <select id="svt-mode">
@@ -347,7 +347,7 @@ const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
 let starting = false;
 let activeJobs = [];
-let maxRadioJobs = 3;
+let maxActiveJobs = 3;
 
 function selectOption(list, entry) {
   const option = document.createElement('option');
@@ -357,22 +357,18 @@ function selectOption(list, entry) {
 }
 
 function updateAvailability() {
-  const hasSvt = activeJobs.some(job => job.channel === 'svt-test');
   const existing = activeJobs.find(job => job.channel === channel.value);
-  const wantsSvt = channel.value === 'svt-test';
-  const full = activeJobs.length >= maxRadioJobs;
+  const full = activeJobs.length >= maxActiveJobs;
 
   channel.disabled = !catalogLoaded || starting;
   start.textContent = existing ? 'Öppna' : 'Starta';
   start.disabled = channel.disabled ||
-    (!existing && (hasSvt || full || (wantsSvt && activeJobs.length > 0)));
+    (!existing && full);
 
   const slots = document.querySelector('#slots');
-  slots.textContent = hasSvt ? 'Ett SVT-jobb pågår.' :
-    activeJobs.length + ' av ' + maxRadioJobs + ' radiojobb pågår.';
-  if (wantsSvt && activeJobs.length && !hasSvt) {
-    slots.textContent += ' Stoppa radiojobben innan du startar SVT.';
-  }
+  slots.textContent = activeJobs.length + ' av ' + maxActiveJobs + ' källor pågår.';
+  const primary = activeJobs.filter(job => !job.ended).at(-1);
+  if (primary) slots.textContent += ' Primär: ' + primary.title + '.';
 }
 
 async function refreshHome() {
@@ -388,7 +384,7 @@ async function refreshHome() {
     catalogLoaded = true;
   }
   activeJobs = state.jobs.filter(job => job.ended === null);
-  maxRadioJobs = state.max_radio_jobs;
+  maxActiveJobs = state.max_radio_jobs;
   const rows = document.createDocumentFragment();
   for (const job of state.jobs) {
     const row = document.createElement('li');
