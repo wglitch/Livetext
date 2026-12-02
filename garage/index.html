@@ -381,6 +381,7 @@ async function refreshHome() {
     regional.label = 'P4 Lokalt';
     for (const entry of state.p4) selectOption(regional, entry);
     channel.append(regional);
+    selectOption(channel, {key: 'local-file-test', label: 'Transkribera ljudfil (test)'});
     catalogLoaded = true;
   }
   activeJobs = state.jobs.filter(job => job.ended === null);
@@ -573,6 +574,11 @@ async function poll() {
 }
 
 channel.onchange = () => {
+  if (channel.value === 'local-file-test') {
+    channel.selectedIndex = 0;
+    location.assign('/transkribera-ljudfil');
+    return;
+  }
   svtControls.hidden = channel.value !== 'svt-test';
   homeStatus.textContent = '';
   updateAvailability();

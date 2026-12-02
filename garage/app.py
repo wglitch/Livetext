@@ -555,8 +555,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path == "/":
-            self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes())
+        if request.path in ("/", "/transkribera-ljudfil"):
+            page = PAGE if request.path == "/" else PAGE.with_name("transkribera-ljudfil.html")
+            self.send_body(200, "text/html; charset=utf-8", page.read_bytes())
             return
         if request.path not in ("/jobs", "/state"):
             self.send_error(404)
