@@ -239,7 +239,7 @@ function initLocalTranscription() {
     localAudioUrl = URL.createObjectURL(job.audio);
     audio.src = localAudioUrl;
     audio.preload = 'metadata';
-    heading.textContent = job.title;
+    heading.textContent = 'Lokal fil: ' + job.title;
     status.textContent = 'Transkriberingen är klar.';
     transcript.value = job.text;
     copy.hidden = !job.text;

@@ -6,6 +6,15 @@
 <style>
 body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
 header { padding: .4rem 0; }
+#site-byline { margin: -.4rem 0 .75rem; }
+#jobs li.local-job, .local-file-page #local-form, .local-file-page #layout {
+  border: 3px solid #111;
+  border-radius: .9rem;
+  background: #e3f2fd;
+  color: #17232d;
+}
+.local-file-page #local-form, .local-file-page #layout { padding: 1rem; }
+.local-file-page #blocks li[aria-current="true"] { color: CanvasText; }
 #layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.5rem; align-items: start; }
 #sidebar { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
 #channel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
@@ -55,7 +64,7 @@ small { display: block; }
 #local-form .privacy { border-left: .25rem solid #188044; padding-left: .75rem; }
 #local-copy-text { box-sizing: border-box; width: 100%; min-height: 8rem; }
 #comparison { max-width: 62rem; }
-#comparison input { display: block; max-width: 100%; }
+#comparison-file { display: block; max-width: 100%; }
 #comparison-files { padding: 0; overflow-wrap: anywhere; }
 #comparison-files li { padding: .3rem .6rem; }
 #comparison-files button { margin-left: .5rem; }
@@ -67,7 +76,7 @@ small { display: block; }
 .diff-headings { border-bottom: 1px solid #aaa; padding-bottom: .35rem; }
 .diff-change { margin: .55rem 0; }
 .diff-columns ins { color: #a32525; background: #fff0ef; text-decoration: none; }
-.diff-columns del { color: #585858; background: #eee; text-decoration: line-through; text-decoration-thickness: .14em; }
+.diff-columns del { color: #585858; background: #eee; text-decoration: line-through; text-decoration-thickness: 1px; }
 .diff-listen { font-size: .82rem; padding: .18rem .4rem; }
 .diff-change details { font-size: .85rem; margin-top: .3rem; }
 #comparison audio { display: block; width: min(100%, 28rem); }
@@ -80,6 +89,7 @@ small { display: block; }
 </style>
 <header>
   <h1>Livetext</h1>
+  <small id="site-byline" hidden>ett verktyg utvecklat av Daniel Wåckner</small>
   <a id="home-link" href="/" hidden>← Startsida</a>
 </header>
 <section id="home" hidden>
@@ -138,6 +148,7 @@ small { display: block; }
         <button id="comparison-previous" type="button">↑ Föregående skillnad</button>
         <button id="comparison-next" type="button">↓ Nästa skillnad</button>
       </div>
+      <label><input id="comparison-exact" type="checkbox"> Visa även små ordskillnader</label>
       <audio id="comparison-player" controls preload="none" hidden></audio>
     </div>
     <p>Skillnaderna bygger på transkriberingarna. Kontrollera i ljudet när ett ord eller klipp spelar roll.</p>
@@ -485,7 +496,8 @@ async function refreshHome() {
     const row = document.createElement('li');
     const link = document.createElement('a');
     link.href = job.local ? '/transkribera-ljudfil#local=' + encodeURIComponent(job.id) : '/?job=' + job.id;
-    link.textContent = job.title;
+    row.classList.toggle('local-job', Boolean(job.local));
+    link.textContent = job.local ? 'Lokal fil: ' + job.title : job.title;
     const time = document.createElement('small');
     time.textContent = clock.format(job.created * 1000) + ' · ' +
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
@@ -734,6 +746,8 @@ stop.onclick = async () => {
   }
 };
 document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage;
+document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
+document.body.classList.toggle('local-file-page', localPage);
 document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage;
 document.querySelector('#layout').hidden = !jobId;
 if (localPage) initLocalTranscription();

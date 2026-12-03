@@ -84,6 +84,7 @@ function initAudioComparison() {
   const referenceSelect = find('reference');
   const versionSelect = find('version');
   const previous = find('previous');
+  const exact = find('exact');
   const next = find('next');
   const player = find('player');
   const summary = find('summary');
@@ -305,7 +306,13 @@ function initAudioComparison() {
     releaseAudio();
     const reference = versions[Number(referenceSelect.value)];
     const version = versions[Number(versionSelect.value)];
-    const changes = compareWords(reference.words, version.words);
+    const allChanges = compareWords(reference.words, version.words);
+    const changes = exact.checked ? allChanges : allChanges.filter(change => {
+      if (change.coarse || change.left.length !== 1 || change.right.length !== 1) return true;
+      const initial = change.left[0].key[0];
+      return !/\p{L}/u.test(initial) || initial !== change.right[0].key[0];
+    });
+    const hidden = allChanges.length - changes.length;
     differences.replaceChildren();
     activeDifference = -1;
     const empty = [reference, version].filter(item => !item.words.length).map(item => item.file.name);
@@ -313,6 +320,7 @@ function initAudioComparison() {
     summary.textContent += changes.length ? changes.length + ' skillnader i texten.' : 'Inga skillnader i den transkriberade ordalydelsen.';
     changeRows = [];
     let cursor = 0;
+    if (hidden) summary.textContent += ' ' + hidden + ' små ordskillnader dolda.';
     for (const change of changes) {
       appendReference(reference.words.slice(cursor, change.at));
       const row = document.createElement('li');
@@ -363,6 +371,7 @@ function initAudioComparison() {
     renderComparison();
   };
   versionSelect.onchange = renderComparison;
+  exact.onchange = renderComparison;
   document.querySelector('#comparison').hidden = false;
 }
 
