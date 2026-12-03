@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; media-src blob:; style-src 'unsafe-inline'; connect-src https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; form-action 'none'; base-uri 'none'">
   <title>Transkribera ljudfil · Livetext</title>
   <style>
     :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17241d; background: #f5f7f5; }
@@ -16,7 +16,12 @@
     button, input, textarea { font: inherit; }
     input, textarea { box-sizing: border-box; width: 100%; }
     button { padding: .55rem .85rem; margin: .75rem .4rem .25rem 0; cursor: pointer; }
-    textarea { min-height: 14rem; padding: .8rem; }
+    textarea { min-height: 10rem; padding: .8rem; }
+    .block { margin: .85rem 0; padding: .75rem 1rem; border: 1px solid #c8d6ca; border-radius: .5rem; background: white; }
+    .block.playing { background: #e8f2e9; }
+    .block header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+    .block header button { margin: 0; min-width: 5rem; }
+    .block p:last-child { margin-bottom: 0; }
     [role="status"] { min-height: 1.5em; }
   </style>
 </head>
@@ -33,9 +38,11 @@
     <button id="cancel" type="button" hidden>Avbryt</button>
     <p id="status" role="status"></p>
     <section id="result" hidden>
-      <label for="text">Transkribering</label>
-      <textarea id="text" readonly></textarea>
-      <button id="copy" type="button">Kopiera text</button>
+      <h2>Transkribering</h2>
+      <button id="copy" type="button">Kopiera all text</button>
+      <textarea id="text" aria-label="All transkriberad text" readonly hidden></textarea>
+      <div id="blocks"></div>
+      <audio id="player" preload="none"></audio>
     </section>
   </main>
   <script id="worker-source" type="text/plain">
@@ -64,8 +71,9 @@
           task: 'transcribe',
           chunk_length_s: 30,
           stride_length_s: 5,
+          return_timestamps: true,
         });
-        self.postMessage({ text: result.text.trim() });
+        self.postMessage({ text: result.text.trim(), chunks: result.chunks });
       } catch (error) {
         console.error('Livetext: local transcription failed', error);
         self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
@@ -79,6 +87,12 @@
     const status = document.querySelector('#status');
     const result = document.querySelector('#result');
     const transcript = document.querySelector('#text');
+    const blocks = document.querySelector('#blocks');
+    const player = document.querySelector('#player');
+    const blockSeconds = 30;
+    let audioUrl;
+    let playing;
+    let playbackFrame;
     let worker;
     let runId = 0;
 
@@ -120,8 +134,114 @@
       }
     }
 
+    function stopPlayback() {
+      player.pause();
+      cancelAnimationFrame(playbackFrame);
+      if (playing) {
+        playing.block.classList.remove('playing');
+        playing.button.textContent = 'Spela';
+      }
+      playing = undefined;
+    }
+
+    function checkPlayback() {
+      if (!playing) return;
+      if (player.currentTime >= playing.end) {
+        stopPlayback();
+      } else {
+        cancelAnimationFrame(playbackFrame);
+        playbackFrame = requestAnimationFrame(checkPlayback);
+      }
+    }
+
+    player.addEventListener('timeupdate', checkPlayback);
+    player.addEventListener('ended', stopPlayback);
+
+    async function playBlock(block, button, startTime, endTime) {
+      const wasPlaying = playing?.button === button;
+      stopPlayback();
+      if (wasPlaying) return;
+      const selection = { block, button, end: endTime };
+      playing = selection;
+      block.classList.add('playing');
+      button.textContent = 'Stoppa';
+      try {
+        // A media fragment also lets the browser stop at the boundary itself.
+        player.src = audioUrl + '#t=' + startTime + ',' + endTime;
+        await player.play();
+        if (playing === selection) checkPlayback();
+      } catch {
+        if (playing !== selection) return;
+        stopPlayback();
+        status.textContent = 'Det gick inte att spela upp ljudblocket.';
+      }
+    }
+
+    function timeLabel(seconds) {
+      const whole = Math.floor(seconds);
+      return String(Math.floor(whole / 60)).padStart(2, '0') + ':' +
+        String(whole % 60).padStart(2, '0');
+    }
+
+    function renderBlocks(data, duration) {
+      const timedBlocks = Array.from({ length: Math.ceil(duration / blockSeconds) }, () => []);
+      let previousEnd = null;
+      for (const chunk of data.chunks ?? []) {
+        const text = chunk.text.trim();
+        if (!text || !timedBlocks.length) continue;
+        const [startTime, endTime] = chunk.timestamp ?? [];
+        const offset = Number.isFinite(startTime) ? startTime : (previousEnd ?? 0);
+        const index = Math.max(0, Math.min(timedBlocks.length - 1, Math.floor(offset / blockSeconds)));
+        const paragraphs = timedBlocks[index];
+        const last = paragraphs.at(-1);
+        // Keep sentences intact and use longer pauses as paragraph breaks.
+        if (last && (previousEnd === null || offset - previousEnd < 1.5)) {
+          paragraphs[paragraphs.length - 1] = last + ' ' + text;
+        } else {
+          paragraphs.push(text);
+        }
+        previousEnd = Number.isFinite(endTime) ? endTime : offset;
+      }
+      const paragraphs = timedBlocks.flat();
+      transcript.value = paragraphs.length ? paragraphs.join('\n\n') : data.text;
+      document.querySelector('#copy').hidden = !transcript.value;
+      transcript.hidden = paragraphs.length > 0 || !transcript.value;
+      for (const [index, paragraphs] of timedBlocks.entries()) {
+        const startTime = index * blockSeconds;
+        const endTime = Math.min(duration, startTime + blockSeconds);
+        const block = document.createElement('article');
+        block.className = 'block';
+        const header = document.createElement('header');
+        const time = document.createElement('strong');
+        time.textContent = timeLabel(startTime) + '–' + timeLabel(Math.ceil(endTime));
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Spela';
+        button.setAttribute('aria-description', time.textContent);
+        button.onclick = () => playBlock(block, button, startTime, endTime);
+        header.append(time, button);
+        block.append(header);
+        for (const text of paragraphs.length ? paragraphs : ['Ingen transkriberad text i blocket.']) {
+          const paragraph = document.createElement('p');
+          paragraph.textContent = text;
+          block.append(paragraph);
+        }
+        blocks.append(block);
+      }
+      result.hidden = false;
+    }
+
     function resetResult() {
+      stopPlayback();
+      if (audioUrl) {
+        player.removeAttribute('src');
+        player.load();
+        URL.revokeObjectURL(audioUrl);
+        audioUrl = undefined;
+      }
+      blocks.replaceChildren();
       transcript.value = '';
+      transcript.hidden = true;
       result.hidden = true;
     }
 
@@ -141,6 +261,7 @@
       try {
         const samples = await readAudio(file);
         if (current !== runId) return;
+        const duration = samples.length / 16000;
         const task = getWorker();
         task.onmessage = ({ data }) => {
           if (current !== runId) return;
@@ -153,8 +274,8 @@
             status.textContent = data.error;
             return;
           }
-          transcript.value = data.text;
-          result.hidden = !data.text;
+          audioUrl = URL.createObjectURL(file);
+          renderBlocks(data, duration);
           status.textContent = data.text ? 'Transkriberingen är klar.' : 'Inget tal hittades i filen.';
         };
         task.onerror = error => {
@@ -187,6 +308,7 @@
         await navigator.clipboard.writeText(transcript.value);
         status.textContent = 'Texten är kopierad.';
       } catch {
+        transcript.hidden = false;
         transcript.focus();
         transcript.select();
         status.textContent = 'Texten är markerad. Kopiera den med webbläsarens kopieringskommando.';
