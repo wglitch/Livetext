@@ -557,9 +557,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path in ("/", "/transkribera-ljudfil"):
+        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler"):
             policy = None
-            if request.path == "/transkribera-ljudfil":
+            if request.path != "/":
                 policy = (
                     "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
                     "worker-src blob:; media-src blob:; style-src 'unsafe-inline'; "
@@ -568,8 +568,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
             return
-        if request.path == "/local-transcription.js":
-            self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name("local-transcription.js").read_bytes())
+        if request.path in ("/local-transcription.js", "/audio-comparison.js"):
+            self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name(request.path[1:]).read_bytes())
             return
         if request.path not in ("/jobs", "/state"):
             self.send_error(404)

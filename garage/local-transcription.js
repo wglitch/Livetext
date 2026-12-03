@@ -1,3 +1,68 @@
+async function readLocalAudio(file) {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Context || !OfflineContext) throw new Error('Webbläsaren kan inte läsa ljud. Prova Safari, Chrome eller Edge.');
+  const context = new Context();
+  let decoded;
+  try {
+    decoded = await context.decodeAudioData(await file.arrayBuffer());
+  } finally {
+    await context.close();
+  }
+  const rate = 16000;
+  const offline = new OfflineContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  return (await offline.startRendering()).getChannelData(0);
+}
+
+
+function createLocalTranscriptionWorker() {
+  const source = `
+  let transcriber;
+  self.onmessage = async ({ data: samples }) => {
+    try {
+      self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
+      if (!transcriber) {
+        const { env, pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js');
+        env.allowLocalModels = false;
+        const wasmRoot = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/';
+        env.backends.onnx.wasm.numThreads = 1;
+        env.backends.onnx.wasm.wasmPaths = {
+          mjs: wasmRoot + 'ort-wasm-simd-threaded.mjs',
+          wasm: wasmRoot + 'ort-wasm-simd-threaded.wasm',
+        };
+        transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/kb-whisper-base-ONNX', {
+          revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195',
+          device: 'wasm',
+          dtype: 'q8',
+        });
+      }
+      self.postMessage({ progress: 'Transkriberar ljudet …' });
+      const result = await transcriber(samples, {
+        language: 'swedish',
+        task: 'transcribe',
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        return_timestamps: true,
+      });
+      self.postMessage({ text: result.text.trim(), chunks: result.chunks });
+    } catch (error) {
+      console.error('Livetext: local transcription failed', error);
+      self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
+    }
+  };
+`;
+  const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+  try {
+    return new Worker(url, {type: 'module'});
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 const localJobStorage = (() => {
   const retention = 48 * 60 * 60 * 1000;
   let database;
@@ -247,73 +312,6 @@ function initLocalTranscription() {
     }).catch(() => clearJob('Kunde inte läsa det lokala jobbet.'));
   }
 
-  async function readAudio(file) {
-    const Context = window.AudioContext || window.webkitAudioContext;
-    const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!Context || !OfflineContext) throw new Error('Webbläsaren kan inte läsa ljud. Prova Safari, Chrome eller Edge.');
-    const context = new Context();
-    let decoded;
-    try {
-      decoded = await context.decodeAudioData(await file.arrayBuffer());
-    } finally {
-      await context.close();
-    }
-    const rate = 16000;
-    const offline = new OfflineContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
-    const source = offline.createBufferSource();
-    source.buffer = decoded;
-    source.connect(offline.destination);
-    source.start();
-    return (await offline.startRendering()).getChannelData(0);
-  }
-
-
-  function getWorker() {
-    if (worker) return worker;
-    const source = `
-    let transcriber;
-    self.onmessage = async ({ data: samples }) => {
-      try {
-        self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
-        if (!transcriber) {
-          const { env, pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js');
-          env.allowLocalModels = false;
-          const wasmRoot = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/';
-          env.backends.onnx.wasm.numThreads = 1;
-          env.backends.onnx.wasm.wasmPaths = {
-            mjs: wasmRoot + 'ort-wasm-simd-threaded.mjs',
-            wasm: wasmRoot + 'ort-wasm-simd-threaded.wasm',
-          };
-          transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/kb-whisper-base-ONNX', {
-            revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195',
-            device: 'wasm',
-            dtype: 'q8',
-          });
-        }
-        self.postMessage({ progress: 'Transkriberar ljudet …' });
-        const result = await transcriber(samples, {
-          language: 'swedish',
-          task: 'transcribe',
-          chunk_length_s: 30,
-          stride_length_s: 5,
-          return_timestamps: true,
-        });
-        self.postMessage({ text: result.text.trim(), chunks: result.chunks });
-      } catch (error) {
-        console.error('Livetext: local transcription failed', error);
-        self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
-      }
-    };
-  `;
-    const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
-    try {
-      worker = new Worker(url, {type: 'module'});
-      return worker;
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
-
   function makeJob(file, data, duration) {
     const blockSeconds = 30;
     const timedBlocks = Array.from({ length: Math.ceil(duration / blockSeconds) }, () => []);
@@ -355,10 +353,10 @@ function initLocalTranscription() {
     setBusy(true);
     progress.textContent = 'Läser ljudfilen …';
     try {
-      const samples = await readAudio(file);
+      const samples = await readLocalAudio(file);
       if (current !== runId) return;
       const duration = samples.length / 16000;
-      const task = getWorker();
+      const task = worker ??= createLocalTranscriptionWorker();
       task.onmessage = ({data}) => {
         if (current !== runId) return;
         if (data.progress) {
