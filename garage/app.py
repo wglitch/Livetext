@@ -528,9 +528,11 @@ def run_job(job_id, job, svt_url, full_program):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_body(self, code, content_type, body):
+    def send_body(self, code, content_type, body, content_security_policy=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
+        if content_security_policy:
+            self.send_header("Content-Security-Policy", content_security_policy)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -556,8 +558,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         if request.path in ("/", "/transkribera-ljudfil"):
-            page = PAGE if request.path == "/" else PAGE.with_name("transkribera-ljudfil.html")
-            self.send_body(200, "text/html; charset=utf-8", page.read_bytes())
+            policy = None
+            if request.path == "/transkribera-ljudfil":
+                policy = (
+                    "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
+                    "worker-src blob:; media-src blob:; style-src 'unsafe-inline'; "
+                    "connect-src https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; "
+                    "form-action 'none'; base-uri 'none'"
+                )
+            self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
+            return
+        if request.path == "/local-transcription.js":
+            self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name("local-transcription.js").read_bytes())
             return
         if request.path not in ("/jobs", "/state"):
             self.send_error(404)

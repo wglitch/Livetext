@@ -49,6 +49,11 @@ small { display: block; }
 #svt-controls { margin-top: .65rem; }
 #svt-url { margin-bottom: .45rem; }
 #new-job h2 { margin-top: 0; }
+#local-form, #local-actions { max-width: 46rem; margin-bottom: 1rem; }
+#local-form label { display: block; margin-bottom: .35rem; }
+#local-form input { max-width: 100%; }
+#local-form .privacy { border-left: .25rem solid #188044; padding-left: .75rem; }
+#local-copy-text { box-sizing: border-box; width: 100%; min-height: 8rem; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -80,6 +85,17 @@ small { display: block; }
     <ol id="jobs"></ol>
   </section>
 </section>
+<section id="local-form" hidden>
+  <h2>Transkribera ljudfil</h2>
+  <p>På iPhone väljer du Dela → Spara i Filer i Röstmemon.</p>
+  <p class="privacy"><strong>Ljudet stannar på din enhet.</strong> Ljud och text skickas aldrig till servern. Du väljer själv om jobbet ska sparas i den här webbläsaren.</p>
+  <label for="local-file">Välj ljudfil</label>
+  <input id="local-file" type="file" accept="audio/*,.m4a,.mp3,.wav">
+  <p>Modellen hämtas första gången. Håll sidan öppen medan ljudet bearbetas.</p>
+  <button id="local-start" type="button" disabled>Transkribera</button>
+  <button id="local-cancel" type="button" hidden>Avbryt</button>
+  <p id="local-progress" role="status"></p>
+</section>
 <div id="layout" hidden>
   <aside id="sidebar" aria-label="Status och uppspelning">
     <button id="stop" type="button" disabled hidden>Stoppa transkriberingen</button>
@@ -100,10 +116,19 @@ small { display: block; }
   </aside>
   <main>
     <h2 id="heading">Transkribering</h2>
+    <section id="local-actions" hidden>
+      <p><strong>Lokal · bara för dig</strong> · I den här webbläsaren</p>
+      <button id="local-copy" type="button">Kopiera all text</button>
+      <button id="local-save" type="button">Spara här i 48 timmar</button>
+      <button id="local-delete" type="button" hidden>Radera lokalt jobb</button>
+      <p id="local-retention">Sparade jobb rensas när Livetext är öppet efter att tiden gått ut.</p>
+      <p id="local-feedback" role="status"></p>
+      <textarea id="local-copy-text" aria-label="All transkriberad text" readonly hidden></textarea>
+    </section>
     <ol id="blocks"></ol>
   </main>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js"></script>
+<script src="/local-transcription.js"></script>
 <script>
 const status = document.querySelector('#status');
 const channel = document.querySelector('#channel');
@@ -171,7 +196,9 @@ function nativeStart() {
 
 function updatePlayingBlock() {
   let row;
-  if (canTrackPlayback && sourceKey === viewChannel) {
+  if (localPage && !audio.paused && !audio.seeking) {
+    row = displayed.get(Math.floor(audio.currentTime / 30) * 30);
+  } else if (canTrackPlayback && sourceKey === viewChannel) {
     const position = audio.currentTime;
     const fragment = playlistDetails?.fragments.find(part =>
       Number.isFinite(part.programDateTime) && position >= part.start && position < part.start + part.duration
@@ -283,7 +310,19 @@ function setupSource(key, urls) {
   }
 }
 
-function playBlock(key, urls, time) {
+let hlsReady;
+function loadHls() {
+  hlsReady ??= new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.15/dist/hls.min.js';
+    script.onload = script.onerror = resolve;
+    document.head.append(script);
+  });
+  return hlsReady;
+}
+
+async function playBlock(key, urls, time) {
+  if (!window.Hls && !audio.canPlayType('application/vnd.apple.mpegurl')) await loadHls();
   player.hidden = false;
   canTrackPlayback = false;
   updatePlayingBlock();
@@ -342,6 +381,7 @@ back.onclick = () => skip(-15);
 forward.onclick = () => skip(15);
 
 const jobId = new URLSearchParams(location.search).get('job');
+const localPage = location.pathname === '/transkribera-ljudfil';
 const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
@@ -386,27 +426,30 @@ async function refreshHome() {
   }
   activeJobs = state.jobs.filter(job => job.ended === null);
   maxActiveJobs = state.max_radio_jobs;
+  const localJobs = await localJobStorage.list().catch(() => []);
+  const jobs = [...state.jobs, ...localJobs].sort((a, b) => b.created - a.created);
   const rows = document.createDocumentFragment();
-  for (const job of state.jobs) {
+  for (const job of jobs) {
     const row = document.createElement('li');
     const link = document.createElement('a');
-    link.href = '/?job=' + job.id;
+    link.href = job.local ? '/transkribera-ljudfil#local=' + encodeURIComponent(job.id) : '/?job=' + job.id;
     link.textContent = job.title;
     const time = document.createElement('small');
     time.textContent = clock.format(job.created * 1000) + ' · ' +
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
     const details = document.createElement('small');
-    if (job.ended !== null) details.textContent = job.status;
+    if (job.local) details.textContent = 'Lokal · bara för dig';
+    else if (job.ended !== null) details.textContent = job.status;
     row.append(link, time, details);
     rows.append(row);
   }
   // Update the list only when a job changed, so focus stays on its link.
-  const signature = JSON.stringify(state.jobs);
+  const signature = JSON.stringify(jobs);
   if (signature !== jobList.dataset.signature) {
     jobList.replaceChildren(rows);
     jobList.dataset.signature = signature;
   }
-  document.querySelector('#empty-jobs').hidden = state.jobs.length > 0;
+  document.querySelector('#empty-jobs').hidden = jobs.length > 0;
   updateAvailability();
 }
 
@@ -459,6 +502,12 @@ async function changeBookmark(row) {
   row.star.disabled = true;
   bookmarkStatus.hidden = true;
   try {
+    if (localPage) {
+      await saveLocalBookmark(row.blockStart, marked);
+      showBookmark(row, marked);
+      updateBookmarkNavigation();
+      return;
+    }
     const query = new URLSearchParams({job: jobId, start: row.blockStart, marked: marked ? '1' : '0'});
     const response = await fetch('/bookmark?' + query, {
       method: 'POST', headers: {'X-Livetext': '1'},
@@ -478,7 +527,7 @@ async function changeBookmark(row) {
 
 previousStar.onclick = () => jumpBookmark(0);
 nextStar.onclick = () => jumpBookmark(1);
-window.addEventListener('scroll', () => { if (jobId && markedRows.size) updateBookmarkNavigation(); }, {passive: true});
+window.addEventListener('scroll', () => { if ((jobId || localPage) && markedRows.size) updateBookmarkNavigation(); }, {passive: true});
 
 async function refreshJob() {
   const version = bookmarkVersion;
@@ -500,7 +549,13 @@ async function refreshJob() {
   stop.hidden = !state.active;
   stop.disabled = !state.active || state.stopping;
   status.textContent = state.status;
-  const follow = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
+  renderJobBlocks(state, version);
+  jobPollDelay = state.active ? 3000 : 5000;
+  return true;
+}
+
+function renderJobBlocks(state, version = bookmarkVersion) {
+  const follow = !localPage && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
   let added = false;
   for (const block of state.blocks) {
     const existing = displayed.get(block.start);
@@ -513,7 +568,11 @@ async function refreshJob() {
     const date = new Date(block.start * 1000);
     const row = document.createElement('li');
     const play = document.createElement(state.episode_url ? 'a' : 'button');
-    if (state.episode_url) {
+    if (localPage) {
+      play.type = 'button';
+      play.textContent = '▶ Lyssna · ' + localTime(block.start) + '–' + localTime(Math.ceil(block.start + block.duration));
+      play.onclick = () => playLocalBlock(block);
+    } else if (state.episode_url) {
       const url = new URL(state.episode_url);
       url.searchParams.set('position', block.start);
       play.href = url.href;
@@ -550,7 +609,7 @@ async function refreshJob() {
       text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
       row.append(text);
     }
-    row.append(timing);
+    if (!localPage) row.append(timing);
     blocks.append(row);
     displayed.set(block.start, row);
     added = true;
@@ -558,8 +617,6 @@ async function refreshJob() {
   updatePlayingBlock();
   if (follow && added) window.scrollTo(0, document.documentElement.scrollHeight);
   updateBookmarkNavigation();
-  jobPollDelay = state.active ? 3000 : 5000;
-  return true;
 }
 
 async function poll() {
@@ -623,9 +680,13 @@ stop.onclick = async () => {
     stop.disabled = false;
   }
 };
-document.querySelector('#home').hidden = Boolean(jobId);
-document.querySelector('#home-link').hidden = !jobId;
+document.querySelector('#home').hidden = Boolean(jobId) || localPage;
+document.querySelector('#home-link').hidden = !jobId && !localPage;
 document.querySelector('#layout').hidden = !jobId;
-poll();
+if (localPage) initLocalTranscription();
+else {
+  if (jobId) loadHls();
+  poll();
+}
 </script>
 </html>

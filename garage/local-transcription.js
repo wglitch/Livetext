@@ -1,0 +1,396 @@
+const localJobStorage = (() => {
+  const retention = 48 * 60 * 60 * 1000;
+  let database;
+
+  function open() {
+    database ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open('livetext-local', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('jobs', {keyPath: 'id'});
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    }).catch(error => {
+      database = undefined;
+      throw error;
+    });
+    return database;
+  }
+
+  async function transact(operation) {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('jobs', 'readwrite');
+      const store = transaction.objectStore('jobs');
+      let result;
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = () => reject(transaction.error);
+      operation(store, value => { result = value; });
+    });
+  }
+
+  function access(id, update) {
+    return transact((store, done) => {
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const job = request.result;
+        if (!job) return;
+        if (job.expires <= Date.now()) {
+          store.delete(id);
+          return;
+        }
+        if (update) {
+          update(job);
+          store.put(job);
+        }
+        done(job);
+      };
+    });
+  }
+
+  return {
+    list: () => transact((store, done) => {
+      const jobs = [];
+      const request = store.openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return done(jobs);
+        const {id, title, created, expires} = cursor.value;
+        if (expires <= Date.now()) cursor.delete();
+        else jobs.push({id, title, created: created / 1000, ended: created / 1000, local: true});
+        cursor.continue();
+      };
+    }),
+    get: id => access(id),
+    bookmark: (id, start, marked) => access(id, job => {
+      job.blocks.find(block => block.start === start).bookmarked = marked;
+    }),
+    save: job => {
+      const saved = {...job, id: crypto.randomUUID(), expires: Date.now() + retention};
+      return transact((store, done) => {
+        store.add(saved);
+        done(saved);
+      });
+    },
+    remove: id => transact(store => store.delete(id)),
+  };
+})();
+
+let localJob;
+let localAudioUrl;
+let localClipEnd;
+let localPlaybackFrame;
+let localExpiryTimer;
+const localTime = seconds => {
+  const whole = Math.floor(seconds);
+  return String(Math.floor(whole / 60)).padStart(2, '0') + ':' + String(whole % 60).padStart(2, '0');
+};
+
+async function saveLocalBookmark(start, marked) {
+  if (localJob.id && !await localJobStorage.bookmark(localJob.id, start, marked)) {
+    throw new Error('Det lokala jobbet finns inte längre.');
+  }
+  localJob.blocks.find(block => block.start === start).bookmarked = marked;
+}
+
+function trackLocalPlayback() {
+  cancelAnimationFrame(localPlaybackFrame);
+  if (!audio.paused && localClipEnd !== undefined) {
+    if (audio.currentTime >= localClipEnd) {
+      localClipEnd = undefined;
+      audio.pause();
+    } else {
+      localPlaybackFrame = requestAnimationFrame(trackLocalPlayback);
+    }
+  }
+  updatePlayingBlock();
+}
+
+function playLocalBlock(block) {
+  localClipEnd = block.start + block.duration;
+  audio.currentTime = block.start;
+  playerStatus.textContent = '';
+  audio.play().catch(error => {
+    if (error.name !== 'AbortError') playerStatus.textContent = 'Kunde inte spela ljudblocket.';
+  });
+}
+
+function initLocalTranscription() {
+  const form = document.querySelector('#local-form');
+  const fileInput = document.querySelector('#local-file');
+  const transcribe = document.querySelector('#local-start');
+  const cancel = document.querySelector('#local-cancel');
+  const progress = document.querySelector('#local-progress');
+  const layout = document.querySelector('#layout');
+  const actions = document.querySelector('#local-actions');
+  const save = document.querySelector('#local-save');
+  const remove = document.querySelector('#local-delete');
+  const copy = document.querySelector('#local-copy');
+  const feedback = document.querySelector('#local-feedback');
+  const transcript = document.querySelector('#local-copy-text');
+  let worker;
+  let runId = 0;
+
+  function setBusy(busy) {
+    fileInput.disabled = busy;
+    transcribe.disabled = busy || !fileInput.files.length;
+    cancel.hidden = !busy;
+  }
+
+  function clearJob(message) {
+    clearTimeout(localExpiryTimer);
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    if (localAudioUrl) URL.revokeObjectURL(localAudioUrl);
+    localAudioUrl = undefined;
+    localJob = undefined;
+    localClipEnd = undefined;
+    blocks.replaceChildren();
+    displayed.clear();
+    markedRows.clear();
+    transcript.value = '';
+    layout.hidden = true;
+    form.hidden = false;
+    progress.textContent = message;
+    if (location.hash) history.replaceState(null, '', location.pathname);
+  }
+
+  function showSaved() {
+    save.hidden = true;
+    remove.hidden = false;
+    status.textContent = 'Sparad lokalt till ' + clock.format(localJob.expires) + '.';
+    const {id, expires} = localJob;
+    localExpiryTimer = setTimeout(() => {
+      clearJob('Det lokala jobbet har gått ut.');
+      localJobStorage.remove(id).catch(() => {});
+    }, Math.max(0, expires - Date.now()));
+  }
+
+  function showJob(job) {
+    localJob = job;
+    save.hidden = false;
+    remove.hidden = true;
+    feedback.textContent = '';
+    transcript.hidden = true;
+    localAudioUrl = URL.createObjectURL(job.audio);
+    audio.src = localAudioUrl;
+    audio.preload = 'metadata';
+    heading.textContent = job.title;
+    status.textContent = 'Transkriberingen är klar.';
+    transcript.value = job.text;
+    copy.hidden = !job.text;
+    if (job.text && !job.blocks.some(block => block.transcript)) transcript.hidden = false;
+    actions.hidden = false;
+    form.hidden = true;
+    layout.hidden = false;
+    player.hidden = false;
+    renderJobBlocks({blocks: job.blocks});
+    if (job.id) showSaved();
+  }
+
+  for (const event of ['play', 'pause', 'timeupdate', 'seeking', 'seeked', 'ended']) {
+    audio.addEventListener(event, trackLocalPlayback);
+  }
+  audio.addEventListener('ended', () => { localClipEnd = undefined; });
+  back.onclick = () => { localClipEnd = undefined; skip(-15); };
+  forward.onclick = () => { localClipEnd = undefined; skip(15); };
+
+  save.onclick = async () => {
+    save.disabled = true;
+    for (const row of displayed.values()) row.star.disabled = true;
+    try {
+      localJob = await localJobStorage.save(localJob);
+      history.replaceState(null, '', '#local=' + encodeURIComponent(localJob.id));
+      feedback.textContent = 'Jobbet visas på startsidan i den här webbläsaren.';
+      showSaved();
+    } catch {
+      feedback.textContent = 'Kunde inte spara jobbet i den här webbläsaren.';
+    } finally {
+      save.disabled = false;
+      for (const row of displayed.values()) row.star.disabled = false;
+    }
+  };
+
+  remove.onclick = async () => {
+    remove.disabled = true;
+    try {
+      await localJobStorage.remove(localJob.id);
+      location.assign('/');
+    } catch {
+      feedback.textContent = 'Kunde inte radera det lokala jobbet.';
+      remove.disabled = false;
+    }
+  };
+
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(transcript.value);
+      feedback.textContent = 'Texten är kopierad.';
+    } catch {
+      transcript.hidden = false;
+      transcript.focus();
+      transcript.select();
+      feedback.textContent = 'Texten är markerad. Kopiera den med webbläsarens kopieringskommando.';
+    }
+  };
+
+  fileInput.onchange = () => {
+    progress.textContent = '';
+    setBusy(false);
+  };
+  form.hidden = false;
+  const id = new URLSearchParams(location.hash.slice(1)).get('local');
+  if (id) {
+    form.hidden = true;
+    localJobStorage.get(id).then(job => {
+      if (job) showJob(job);
+      else clearJob('Det lokala jobbet finns inte längre i den här webbläsaren.');
+    }).catch(() => clearJob('Kunde inte läsa det lokala jobbet.'));
+  }
+
+  async function readAudio(file) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Context || !OfflineContext) throw new Error('Webbläsaren kan inte läsa ljud. Prova Safari, Chrome eller Edge.');
+    const context = new Context();
+    let decoded;
+    try {
+      decoded = await context.decodeAudioData(await file.arrayBuffer());
+    } finally {
+      await context.close();
+    }
+    const rate = 16000;
+    const offline = new OfflineContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    return (await offline.startRendering()).getChannelData(0);
+  }
+
+
+  function getWorker() {
+    if (worker) return worker;
+    const source = `
+    let transcriber;
+    self.onmessage = async ({ data: samples }) => {
+      try {
+        self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
+        if (!transcriber) {
+          const { env, pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js');
+          env.allowLocalModels = false;
+          const wasmRoot = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/';
+          env.backends.onnx.wasm.numThreads = 1;
+          env.backends.onnx.wasm.wasmPaths = {
+            mjs: wasmRoot + 'ort-wasm-simd-threaded.mjs',
+            wasm: wasmRoot + 'ort-wasm-simd-threaded.wasm',
+          };
+          transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/kb-whisper-base-ONNX', {
+            revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195',
+            device: 'wasm',
+            dtype: 'q8',
+          });
+        }
+        self.postMessage({ progress: 'Transkriberar ljudet …' });
+        const result = await transcriber(samples, {
+          language: 'swedish',
+          task: 'transcribe',
+          chunk_length_s: 30,
+          stride_length_s: 5,
+          return_timestamps: true,
+        });
+        self.postMessage({ text: result.text.trim(), chunks: result.chunks });
+      } catch (error) {
+        console.error('Livetext: local transcription failed', error);
+        self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
+      }
+    };
+  `;
+    const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+    try {
+      worker = new Worker(url, {type: 'module'});
+      return worker;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function makeJob(file, data, duration) {
+    const blockSeconds = 30;
+    const timedBlocks = Array.from({ length: Math.ceil(duration / blockSeconds) }, () => []);
+    let previousEnd = null;
+    for (const chunk of data.chunks ?? []) {
+      const text = chunk.text.trim();
+      if (!text || !timedBlocks.length) continue;
+      const [startTime, endTime] = chunk.timestamp ?? [];
+      const offset = Number.isFinite(startTime) ? startTime : (previousEnd ?? 0);
+      const index = Math.max(0, Math.min(timedBlocks.length - 1, Math.floor(offset / blockSeconds)));
+      const paragraphs = timedBlocks[index];
+      const last = paragraphs.at(-1);
+      // Keep sentences intact and use longer pauses as paragraph breaks.
+      if (last && (previousEnd === null || offset - previousEnd < 1.5)) {
+        paragraphs[paragraphs.length - 1] = last + ' ' + text;
+      } else {
+        paragraphs.push(text);
+      }
+      previousEnd = Number.isFinite(endTime) ? endTime : offset;
+    }
+
+    const paragraphs = timedBlocks.flat();
+    return {
+      title: file.name,
+      created: Date.now(),
+      audio: file,
+      text: paragraphs.length ? paragraphs.join('\n\n') : data.text,
+      blocks: timedBlocks.map((parts, index) => {
+        const start = index * blockSeconds;
+        return {start, duration: Math.min(blockSeconds, duration - start), transcript: parts.join('\n\n'), bookmarked: false};
+      }),
+    };
+  }
+
+  transcribe.onclick = async () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    const current = ++runId;
+    setBusy(true);
+    progress.textContent = 'Läser ljudfilen …';
+    try {
+      const samples = await readAudio(file);
+      if (current !== runId) return;
+      const duration = samples.length / 16000;
+      const task = getWorker();
+      task.onmessage = ({data}) => {
+        if (current !== runId) return;
+        if (data.progress) {
+          progress.textContent = data.progress;
+          return;
+        }
+        setBusy(false);
+        if (data.error) progress.textContent = data.error;
+        else showJob(makeJob(file, data, duration));
+      };
+      task.onerror = error => {
+        console.error('Livetext: transcription worker failed', error.message);
+        if (current !== runId) return;
+        task.terminate();
+        worker = undefined;
+        setBusy(false);
+        progress.textContent = 'Talmodellen kunde inte starta.';
+      };
+      task.postMessage(samples, [samples.buffer]);
+    } catch (error) {
+      if (current !== runId) return;
+      setBusy(false);
+      progress.textContent = error.message?.startsWith('Webbläsaren')
+        ? error.message : 'Ljudfilen kunde inte läsas. Prova en M4A-, MP3- eller WAV-fil.';
+    }
+  };
+
+  cancel.onclick = () => {
+    runId++;
+    worker?.terminate();
+    worker = undefined;
+    setBusy(false);
+    progress.textContent = 'Avbrutet.';
+  };
+}
