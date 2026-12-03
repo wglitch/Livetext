@@ -61,14 +61,21 @@ small { display: block; }
 #comparison-files button { margin-left: .5rem; }
 #comparison-controls { position: sticky; top: 0; z-index: 1; background: Canvas; padding: .6rem 0; }
 #comparison-controls select { max-width: 100%; }
-#comparison-differences li { scroll-margin-top: 15rem; }
-.diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
-.diff-columns section { min-width: 0; overflow-wrap: anywhere; }
-.diff-columns ins { background: #dceffa; color: #173a53; text-decoration: none; }
-.diff-columns del { background: #ffe4e3; color: #651f1d; text-decoration: none; }
+#comparison-differences li { border: 0; padding: 0; scroll-margin-top: 15rem; }
+.diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.diff-columns > * { min-width: 0; overflow-wrap: anywhere; }
+.diff-headings { border-bottom: 1px solid #aaa; padding-bottom: .35rem; }
+.diff-change { margin: .55rem 0; }
+.diff-columns ins { color: #a32525; background: #fff0ef; text-decoration: none; }
+.diff-columns del { color: #585858; background: #eee; text-decoration: line-through; text-decoration-thickness: .14em; }
+.diff-listen { font-size: .82rem; padding: .18rem .4rem; }
+.diff-change details { font-size: .85rem; margin-top: .3rem; }
 #comparison audio { display: block; width: min(100%, 28rem); }
 @media (max-width: 48rem) {
-  .diff-columns { grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+  .diff-headings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+  #comparison-differences .diff-columns { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+  .diff-change .diff-columns > :nth-child(2) { margin-left: 1.25rem; }
+  .diff-change .diff-columns > :empty { display: none; }
 }
 </style>
 <header>
@@ -135,7 +142,8 @@ small { display: block; }
     </div>
     <p>Skillnaderna bygger på transkriberingarna. Kontrollera i ljudet när ett ord eller klipp spelar roll.</p>
     <p id="comparison-summary" role="status"></p>
-    <ol id="comparison-differences"></ol>
+    <div class="diff-columns diff-headings"><strong>Referens</strong><strong>Tillägg i jämförelsefilen</strong></div>
+    <ol id="comparison-differences" aria-label="Jämförelse i läsordning"></ol>
   </section>
 </section>
 <div id="layout" hidden>

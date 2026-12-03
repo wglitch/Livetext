@@ -25,9 +25,9 @@ function compareWords(reference, version) {
   const changes = [];
   let change;
 
-  function add(left, right) {
+  function add(at, left, right) {
     if (!change) {
-      change = {left: [], right: [], coarse: false};
+      change = {at, left: [], right: [], coarse: false};
       changes.push(change);
     }
     if (left) change.left.push(left);
@@ -35,7 +35,7 @@ function compareWords(reference, version) {
   }
 
   if (rows * columns > 12_000_000) {
-    add();
+    add(first);
     change.left = reference.slice(first, leftEnd);
     change.right = version.slice(first, rightEnd);
     change.coarse = true;
@@ -63,10 +63,10 @@ function compareWords(reference, version) {
       i++;
       j++;
     } else if (left && (!right || lengths[index + columns] >= lengths[index + 1])) {
-      add(left);
+      add(first + i, left);
       i++;
     } else {
-      add(undefined, right);
+      add(first + i, undefined, right);
       j++;
     }
   }
@@ -97,6 +97,7 @@ function initAudioComparison() {
   let audioUrl;
   let playingVersion;
   let activeDifference = -1;
+  let changeRows = [];
 
   function releaseAudio() {
     player.pause();
@@ -249,25 +250,46 @@ function initAudioComparison() {
     });
   }
 
-  function excerpt(version, words, sign, element) {
-    const section = document.createElement('section');
-    const title = document.createElement('strong');
-    title.textContent = version.file.name;
+  function excerpt(version, words, tag, label) {
+    const cell = document.createElement('div');
+    if (!words.length) return cell;
     const line = document.createElement('p');
-    if (words.length) {
-      const mark = document.createElement(element);
-      mark.textContent = sign + ' ' + words.map(word => word.text).join(' ');
-      line.append(mark);
-      const listen = document.createElement('button');
-      listen.type = 'button';
-      listen.textContent = '▶ Lyssna · ' + localTime(words[0].time);
-      listen.onclick = () => playExcerpt(version, words[0].time);
-      section.append(title, line, listen);
-      return section;
+    const text = document.createElement(tag);
+    text.textContent = words.map(word => word.text).join(' ');
+    line.append(text);
+    const listen = document.createElement('button');
+    listen.type = 'button';
+    listen.className = 'diff-listen';
+    listen.textContent = '▶ ' + localTime(words[0].time);
+    listen.setAttribute('aria-label', 'Lyssna i ' + label + ' vid ' + localTime(words[0].time));
+    listen.onclick = () => playExcerpt(version, words[0].time);
+    cell.append(line, listen);
+    return cell;
+  }
+
+  function appendReference(words) {
+    if (!words.length) return;
+    const row = document.createElement('li');
+    row.className = 'diff-columns diff-context';
+    const column = document.createElement('div');
+    let paragraph = [];
+    for (const word of words) {
+      paragraph.push(word.text);
+      if (paragraph.length >= 50 && /[.!?]["»”]?$/.test(word.text)) {
+        appendParagraph();
+      }
     }
-    line.textContent = 'Ingen motsvarande text här.';
-    section.append(title, line);
-    return section;
+    appendParagraph();
+    row.append(column);
+    differences.append(row);
+
+    function appendParagraph() {
+      if (!paragraph.length) return;
+      const text = document.createElement('p');
+      text.textContent = paragraph.join(' ');
+      column.append(text);
+      paragraph = [];
+    }
   }
 
   function matchingVersions(words, label) {
@@ -289,34 +311,46 @@ function initAudioComparison() {
     const empty = [reference, version].filter(item => !item.words.length).map(item => item.file.name);
     summary.textContent = empty.length ? 'Inget tal identifierades i ' + empty.join(' och ') + '. ' : '';
     summary.textContent += changes.length ? changes.length + ' skillnader i texten.' : 'Inga skillnader i den transkriberade ordalydelsen.';
+    changeRows = [];
+    let cursor = 0;
     for (const change of changes) {
+      appendReference(reference.words.slice(cursor, change.at));
       const row = document.createElement('li');
       row.tabIndex = -1;
-      const heading = document.createElement('h3');
-      heading.textContent = change.coarse ? 'Större skillnad · kontrollera i ljudet'
-        : change.left.length && change.right.length ? 'Ändrat · kontrollera i ljudet'
-        : change.left.length ? 'Saknas i jämförelsefilen' : 'Tillagt i jämförelsefilen';
+      row.className = 'diff-change';
+      row.setAttribute('aria-label', change.coarse ? 'Större skillnad, kontrollera i ljudet'
+        : change.left.length && change.right.length ? 'Ändrat'
+        : change.left.length ? 'Borttaget' : 'Tillagt');
       const columns = document.createElement('div');
       columns.className = 'diff-columns';
-      columns.append(excerpt(reference, change.left, '−', 'del'), excerpt(version, change.right, '+', 'ins'));
-      row.append(heading, columns);
+      columns.append(excerpt(reference, change.left, 'del', 'referensen'),
+        excerpt(version, change.right, 'ins', 'jämförelsefilen'));
+      row.append(columns);
       if (versions.length > 2) {
-        if (change.left.length) row.append(matchingVersions(change.left, 'Referenstexten'));
-        if (change.right.length) row.append(matchingVersions(change.right, 'Den andra texten'));
+        const details = document.createElement('details');
+        const label = document.createElement('summary');
+        label.textContent = 'Visas i versionerna';
+        details.append(label);
+        if (change.left.length) details.append(matchingVersions(change.left, 'Referenstexten'));
+        if (change.right.length) details.append(matchingVersions(change.right, 'Tillägget'));
+        row.append(details);
       }
       differences.append(row);
+      changeRows.push(row);
+      cursor = change.at + change.left.length;
     }
+    appendReference(reference.words.slice(cursor));
     updateNavigation();
   }
 
   function updateNavigation() {
     previous.disabled = activeDifference <= 0;
-    next.disabled = activeDifference + 1 >= differences.children.length;
+    next.disabled = activeDifference + 1 >= changeRows.length;
   }
 
   function jump(direction) {
     activeDifference += direction;
-    const row = differences.children[activeDifference];
+    const row = changeRows[activeDifference];
     row.scrollIntoView({block: 'start'});
     row.focus({preventScroll: true});
     updateNavigation();
