@@ -105,11 +105,16 @@ small { display: block; }
 #sr-clip { width: min(30rem, calc(100% - 3rem)); max-height: 85vh; box-sizing: border-box; border: 1px solid #aaa; border-radius: .9rem; }
 #sr-clip::backdrop { background: #0007; }
 #sr-clip audio { display: block; width: 100%; }
-#clip-timeline { position: relative; margin: .8rem 1rem; height: 6rem; background: #e9ecea; color: #23322a; }
+#clip-timeline { position: relative; margin: .6rem 1.4rem 3.25rem; height: 5rem; background: #e9ecea; color: #23322a; }
 #clip-timeline canvas, #clip-selection { position: absolute; inset: 0; width: 100%; height: 100%; }
 #clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
-.clip-handle { position: absolute; top: 0; z-index: 1; width: 44px; height: 100%; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
-.clip-handle::after { content: ''; display: block; width: 13px; height: 100%; margin: auto; border: 2px solid #7d5700; border-radius: .3rem; background: #ffce42; }
+.clip-handle { position: absolute; top: 100%; z-index: 1; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
+.clip-handle::before { content: ''; position: absolute; bottom: 100%; left: 50%; width: 2px; height: 5rem; transform: translateX(-50%); background: #302200; pointer-events: none; }
+.clip-handle::after { content: ''; position: absolute; top: 0; left: 50%; width: 18px; height: 21px; transform: translateX(-50%); border: 2px solid #7d5700; border-radius: 0 0 .35rem .35rem; background: #ffce42; }
+#clip-transcript { max-height: 22vh; overflow: auto; border: 1px solid #bbb; border-radius: .45rem; padding: .5rem; white-space: pre-wrap; }
+#clip-zoom { display: flex; flex-wrap: wrap; gap: .3rem; }
+#clip-zoom button { padding: .35rem .55rem; }
+#clip-zoom button[aria-pressed="true"] { background: #ffedb0; color: #302200; }
 .clip-handle:focus-visible { z-index: 2; outline: 2px solid #125a9d; }
 #clip-times { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; font-variant-numeric: tabular-nums; }
 #sr-clip p { margin: .5rem 0; }
@@ -226,6 +231,12 @@ small { display: block; }
 </div>
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
   <h2 id="sr-clip-title">Spara ljudklipp</h2>
+  <div id="clip-transcript" role="region" aria-label="Blockets transkribering" tabindex="0"></div>
+  <div id="clip-zoom" aria-label="Zooma ljudkurvan" hidden>
+    <button id="clip-zoom-all" type="button" aria-pressed="true">Hela kurvan</button>
+    <button id="clip-zoom-start" type="button" aria-pressed="false">Zooma början</button>
+    <button id="clip-zoom-end" type="button" aria-pressed="false">Zooma slutet</button>
+  </div>
   <div id="clip-timeline" hidden>
     <canvas aria-hidden="true"></canvas>
     <div id="clip-selection" aria-hidden="true"></div>
@@ -512,6 +523,9 @@ const clipButton = (() => {
   const canvas = timeline.querySelector('canvas');
   const highlight = document.querySelector('#clip-selection');
   const times = document.querySelector('#clip-times');
+  const transcript = document.querySelector('#clip-transcript');
+  const zoom = document.querySelector('#clip-zoom');
+  const zoomButtons = [...zoom.querySelectorAll('button')];
   const handles = [document.querySelector('#sr-clip-start'), document.querySelector('#sr-clip-end')];
   const outputs = [document.querySelector('#sr-clip-start-time'), document.querySelector('#sr-clip-end-time')];
   const length = document.querySelector('#sr-clip-length');
@@ -538,7 +552,7 @@ const clipButton = (() => {
   }
 
   function drawWaveform() {
-    const {view, frames} = selection;
+    const {view, viewport: [from, to]} = selection;
     canvas.width = 480;
     canvas.height = 120;
     const context = canvas.getContext('2d');
@@ -546,8 +560,8 @@ const clipButton = (() => {
     const bars = 160;
     const peaks = [];
     for (let bar = 0; bar < bars; bar++) {
-      const first = Math.floor(frames * bar / bars);
-      const last = Math.floor(frames * (bar + 1) / bars);
+      const first = Math.floor(from + (to - from) * bar / bars);
+      const last = Math.floor(from + (to - from) * (bar + 1) / bars);
       let peak = 0;
       for (let frame = first; frame < last; frame += 4) {
         const offset = headerSize + frame * 4;
@@ -563,15 +577,16 @@ const clipButton = (() => {
   }
 
   function updateSelection() {
-    const {bounds, origin, frames, rate} = selection;
+    const {bounds, origin, frames, rate, viewport: [from, to]} = selection;
     const minimum = Math.min(frames, Math.round(rate / 2));
-    const percentages = bounds.map(frame => frame / frames * 100);
-    highlight.style.left = percentages[0] + '%';
-    highlight.style.right = (100 - percentages[1]) + '%';
+    const percentages = bounds.map(frame => (frame - from) / (to - from) * 100);
+    highlight.style.left = Math.max(0, percentages[0]) + '%';
+    highlight.style.right = Math.max(0, 100 - percentages[1]) + '%';
     handles.forEach((handle, index) => {
       const min = index === 0 ? 0 : bounds[0] + minimum;
       const max = index === 0 ? bounds[1] - minimum : frames;
       const time = clipClock.format((origin + bounds[index] / rate) * 1000);
+      handle.hidden = bounds[index] < from || bounds[index] > to;
       handle.style.left = percentages[index] + '%';
       handle.setAttribute('aria-valuemin', min / rate);
       handle.setAttribute('aria-valuemax', max / rate);
@@ -582,7 +597,21 @@ const clipButton = (() => {
     length.textContent = decimal.format((bounds[1] - bounds[0]) / rate) + ' sekunder markerade';
   }
 
-  function moveHandle(index, frame) {
+  function setZoom(index) {
+    const {bounds, frames, rate} = selection;
+    const span = Math.min(frames, rate * 10);
+    const from = index < 0 ? 0 : Math.max(0, Math.min(frames - span, bounds[index] - Math.floor(span / 2)));
+    selection.viewport = [from, index < 0 ? frames : from + span];
+    zoomButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === index + 1)));
+    drawWaveform();
+    updateSelection();
+  }
+
+  zoomButtons.forEach((button, index) => {
+    button.onclick = () => setZoom(index - 1);
+  });
+
+  function moveHandle(index, frame, fromKeyboard = false) {
     const {bounds, frames, rate} = selection;
     const minimum = Math.min(frames, Math.round(rate / 2));
     const min = index === 0 ? 0 : bounds[0] + minimum;
@@ -592,7 +621,9 @@ const clipButton = (() => {
     bounds[index] = next;
     clearPlayback();
     feedback.textContent = '';
-    updateSelection();
+    const [from, to] = selection.viewport;
+    if (fromKeyboard && (next < from || next > to)) setZoom(index);
+    else updateSelection();
   }
 
   handles.forEach((handle, index) => {
@@ -605,8 +636,10 @@ const clipButton = (() => {
     };
     handle.onpointermove = event => {
       if (drag?.id !== event.pointerId || !selection) return;
+      const [from, to] = selection.viewport;
       const fraction = (event.clientX - drag.x) / timeline.clientWidth;
-      moveHandle(index, drag.frame + fraction * selection.frames);
+      const frame = drag.frame + fraction * (to - from);
+      moveHandle(index, Math.max(from, Math.min(to, frame)));
     };
     handle.onlostpointercapture = () => { drag = undefined; };
     handle.onkeydown = event => {
@@ -621,7 +654,7 @@ const clipButton = (() => {
       else if (key === 'End') next = frames;
       else return;
       event.preventDefault();
-      moveHandle(index, next);
+      moveHandle(index, next, true);
     };
   });
 
@@ -667,7 +700,7 @@ const clipButton = (() => {
     request = current;
     selection = undefined;
     clearPlayback();
-    timeline.hidden = times.hidden = true;
+    timeline.hidden = times.hidden = zoom.hidden = true;
     preview.disabled = download.disabled = true;
     length.textContent = '';
     feedback.textContent = 'Hämtar ljud från SR …';
@@ -696,9 +729,8 @@ const clipButton = (() => {
       const first = Math.max(0, Math.min(frames - minimum, Math.round((block - origin) * rate)));
       const last = Math.min(frames, Math.max(first + minimum, Math.round((block + 30 - origin) * rate)));
       selection = {data, view, origin, rate, frames, bounds: [first, last], channel};
-      drawWaveform();
-      updateSelection();
-      timeline.hidden = times.hidden = false;
+      setZoom(-1);
+      timeline.hidden = times.hidden = zoom.hidden = false;
       preview.disabled = download.disabled = false;
       feedback.textContent = '';
     } catch (error) {
@@ -708,7 +740,7 @@ const clipButton = (() => {
     }
   }
 
-  return (id, block, channel) => {
+  return (id, block, channel, text) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = 'Spara ljudklipp';
@@ -717,6 +749,8 @@ const clipButton = (() => {
       seekingToBlock = false;
       audio.pause();
       restoreSound();
+      transcript.textContent = text || 'Ingen transkriberad text i blocket.';
+      transcript.scrollTop = 0;
       dialog.showModal();
       loadWindow(id, block, channel);
     };
@@ -943,7 +977,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     showBookmark(row, Boolean(block.bookmarked));
     actions.append(play);
     if (!localPage && !state.episode_url && state.sources.length && state.job.channel !== 'testkanal') {
-      actions.append(clipButton(state.job.id, block.start, state.job.channel));
+      actions.append(clipButton(state.job.id, block.start, state.job.channel, block.transcript));
     }
     actions.append(star);
     row.append(actions);

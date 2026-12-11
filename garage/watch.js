@@ -109,7 +109,7 @@ function initWatch() {
         button.type = 'button';
         button.textContent = '▶ Lyssna';
         button.onclick = () => listen(job, frame, block.start);
-        actions.append(button, clipButton(job.id, block.start, job.channel));
+        actions.append(button, clipButton(job.id, block.start, job.channel, block.transcript));
       }
       const star = document.createElement('button');
       star.type = 'button';
