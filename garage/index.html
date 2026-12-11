@@ -233,7 +233,7 @@ small { display: block; }
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
   <h2 id="sr-clip-title">Spara ljudklipp</h2>
   <div id="clip-transcript" role="region" aria-label="Blockets transkribering" tabindex="0"></div>
-  <p id="clip-gesture" hidden>Dra i sidled för att klippa. Dra uppåt medan du håller kvar för att zooma.</p>
+  <p id="clip-gesture" hidden>Dra i sidled för att markera ljudklippet. Dra neråt för att zooma.</p>
   <div id="clip-timeline" hidden>
     <canvas width="480" height="120" aria-hidden="true"></canvas>
     <div id="clip-selection" aria-hidden="true"></div>
@@ -684,7 +684,7 @@ const clipButton = (() => {
       if (Math.abs(delta) >= 1) drag.direction = Math.sign(delta);
       drag.anchor = Math.max(0.08, Math.min(0.92, drag.anchor + fraction));
       moveHandle(index, selection.bounds[index] + fraction * (to - from));
-      const lift = Math.max(0, drag.y - event.clientY - 12);
+      const lift = Math.max(0, event.clientY - drag.y - 12);
       if (lift > 0) {
         const seconds = Math.max(4, selection.frames / selection.rate * Math.exp(-lift / 45));
         setZoom(index, {...drag, seconds});
