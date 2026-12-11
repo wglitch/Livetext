@@ -216,46 +216,53 @@ def read_block(parts, start, duration=BLOCK_SECONDS):
     return samples
 
 
-def sr_clip_window(parts, block):
+def clip_window(parts, block, block_duration=BLOCK_SECONDS):
+    block_end = block + block_duration
     ranges = []
     for start, end, segment in parts:
         if ranges and not segment.discontinuity and abs(start - ranges[-1][1]) <= 0.25:
             ranges[-1] = (ranges[-1][0], end)
         else:
             ranges.append((start, end))
-    first, last = max(ranges, key=lambda span: min(span[1], block + BLOCK_SECONDS) - max(span[0], block),
+    first, last = max(ranges, key=lambda span: min(span[1], block_end) - max(span[0], block),
                       default=(block, block))
-    if min(last, block + BLOCK_SECONDS) - max(first, block) < 0.5:
-        raise UnusableBlock("SR-blocket ligger utanför spolbufferten")
-    return max(first, block - 10), min(last, block + BLOCK_SECONDS + 10)
+    if min(last, block_end) - max(first, block) < 0.5:
+        raise UnusableBlock("Blocket ligger utanför spolbufferten")
+    return max(first, block - 10), min(last, block_end + 10)
+
+
+def clip_wav(parts, start, duration):
+    rate = 48000
+    pcm = decode_sr_audio(parts, start, duration, ["-ac", "2", "-ar", str(rate), "-f", "s16le"])
+    if len(pcm) < (duration - 0.05) * rate * 4:
+        raise UnusableBlock("Ljudet täcker inte hela klippet")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return output.getvalue()
+
+
+def media_playlist(url):
+    manifest = playlist(url)
+    if manifest.is_variant:
+        variant = max(manifest.playlists, key=lambda item: item.stream_info.bandwidth)
+        manifest = playlist(variant.absolute_uri)
+    return manifest
 
 
 def sr_clip(channel, start, duration, window_block=None):
-    rate = 48000
     for url in CHANNELS[channel]:
         try:
-            manifest = playlist(url)
-            if manifest.is_variant:
-                variant = max(manifest.playlists, key=lambda item: item.stream_info.bandwidth)
-                manifest = playlist(variant.absolute_uri)
-            parts = timed_segments(manifest)
+            parts = timed_segments(media_playlist(url))
             if window_block is not None:
-                start, end = sr_clip_window(parts, window_block)
+                start, end = clip_window(parts, window_block)
                 duration = end - start
-            pcm = decode_sr_audio(parts, start, duration,
-                                  ["-ac", "2", "-ar", str(rate), "-f", "s16le"])
-            if len(pcm) < (duration - 0.05) * rate * 4:
-                raise UnusableBlock("Ljudet täcker inte hela klippet")
+            wav = clip_wav(parts, start, duration)
         except (OSError, ValueError, UnusableBlock, subprocess.SubprocessError) as error:
             logging.warning("Kunde inte hämta SR-klipp (%s): %s", channel, type(error).__name__)
             continue
-        output = io.BytesIO()
-        with wave.open(output, "wb") as wav:
-            wav.setparams((2, 2, rate, 0, "NONE", "not compressed"))
-            wav.writeframes(pcm)
-        if window_block is not None:
-            return output.getvalue(), start
-        return output.getvalue()
+        return (wav, start) if window_block is not None else wav
     raise UnusableBlock("Det valda ljudet finns inte i SR:s tillgängliga spolbuffert. Prova ett nyare eller kortare klipp.")
 
 
@@ -312,7 +319,7 @@ def normalize_svt_url(value):
     return "https://www.svtplay.se" + url.path
 
 
-def svt_media(url):
+def svt_info(url):
     from yt_dlp import YoutubeDL
 
     with YoutubeDL({
@@ -326,6 +333,24 @@ def svt_media(url):
         info = extractor.extract_info(url, download=False, ie_key="SVTPlay")
     if info.get("has_drm"):
         raise ValueError("SVT-sändningen är DRM-skyddad.")
+    return info
+
+
+def svt_hls_audio(info, format_id=None):
+    return next((
+        entry for entry in reversed(info.get("formats") or [])
+        if entry.get("protocol", "").startswith("m3u8")
+        and entry.get("vcodec") == "none"
+        and entry.get("acodec") != "none"
+        and not entry.get("has_drm")
+        and urlsplit(entry.get("url") or "").scheme == "https"
+        and entry.get("format_id")
+        and (format_id is None or entry["format_id"] == format_id)
+    ), None)
+
+
+def svt_media(url):
+    info = svt_info(url)
     live_status = info.get("live_status")
     if live_status == "is_upcoming":
         raise ValueError("SVT-sändningen har inte börjat än.")
@@ -340,7 +365,7 @@ def svt_media(url):
     series = info.get('series')
     if series and series.casefold() not in title.casefold():
         title = f'{series} – {title}'
-    return media_url, duration, title, is_live
+    return media_url, duration, title, is_live, svt_hls_audio(info) if is_live else None
 
 
 def svt_sample_offsets(duration):
@@ -422,15 +447,65 @@ def stream_svt_blocks(media_url, stop):
                     process.wait()
 
 
+def stream_timed_svt_blocks(url, manifest, stop):
+    start = origin = None
+    last_end = None
+    last_update = time.monotonic()
+    while not stop.is_set():
+        parts = timed_segments(manifest)
+        if parts:
+            if last_end is None or parts[-1][1] > last_end:
+                last_end = parts[-1][1]
+                last_update = time.monotonic()
+            earliest = math.ceil(parts[0][0] / BLOCK_SECONDS) * BLOCK_SECONDS
+            latest = math.floor(parts[-1][1] / BLOCK_SECONDS) * BLOCK_SECONDS - BLOCK_SECONDS
+            if earliest <= latest and (start is None or start <= latest):
+                if start is None or start < earliest:
+                    start = latest if origin is None else earliest
+                    if origin is None:
+                        origin = start
+                try:
+                    samples = read_block(parts, start)
+                except (UnusableBlock, OSError, subprocess.SubprocessError) as error:
+                    logging.warning("Hoppar över SVT-block: %s", type(error).__name__)
+                else:
+                    yield start - origin, samples, start
+                start += BLOCK_SECONDS
+                continue
+            if manifest.is_endlist:
+                if start is not None and parts[-1][1] - start >= 1:
+                    try:
+                        samples = read_block(parts, start, parts[-1][1] - start)
+                        yield start - origin, samples, start
+                    except UnusableBlock:
+                        pass
+                return
+        if time.monotonic() - last_update >= 90 or stop.wait(2):
+            return
+        try:
+            manifest = media_playlist(url)
+        except (OSError, ValueError) as error:
+            logging.warning("Kunde inte uppdatera SVT-strömmen: %s", type(error).__name__)
+
+
 def transcribe_svt(job_id, job, url, full_program=False):
     stop = job.stop
     try:
         set_status(job, "Läser avsnittet på SVT Play …")
-        media_url, duration, title, is_live = svt_media(url)
+        media_url, duration, title, is_live, hls = svt_media(url)
+        manifest = None
+        if hls:
+            try:
+                candidate = media_playlist(hls["url"])
+                if timed_segments(candidate):
+                    manifest = candidate
+            except (OSError, ValueError):
+                logging.warning("SVT:s tidsstämplade ljudspår kunde inte läsas.")
         with lock:
             job.is_live = is_live
         with sqlite3.connect(DATABASE) as db:
-            db.execute('UPDATE jobs SET title = ? WHERE id = ?', (title, job_id))
+            db.execute("UPDATE jobs SET title = ?, svt_audio_format = ? WHERE id = ?",
+                       (title, hls["format_id"] if manifest is not None else None, job_id))
         if stop.is_set():
             set_status(job, "Stoppad")
             return
@@ -438,10 +513,12 @@ def transcribe_svt(job_id, job, url, full_program=False):
         model = get_model()
         full_program = full_program or is_live
         offsets = [] if full_program else svt_sample_offsets(duration)
-        if full_program:
-            audio_blocks = stream_svt_blocks(media_url, stop)
+        if manifest is not None:
+            audio_blocks = stream_timed_svt_blocks(hls["url"], manifest, stop)
+        elif full_program:
+            audio_blocks = ((start, samples, None) for start, samples in stream_svt_blocks(media_url, stop))
         else:
-            audio_blocks = ((start, read_svt_sample(media_url, start)) for start in offsets)
+            audio_blocks = ((start, read_svt_sample(media_url, start), None) for start in offsets)
         decoded_until = 0
         completed = 0
         with closing(audio_blocks):
@@ -460,12 +537,13 @@ def transcribe_svt(job_id, job, url, full_program=False):
                 block = next(audio_blocks, None)
                 if block is None or stop.is_set():
                     break
-                start, samples = block
+                start, samples, audio_start = block
                 text = recognize_block(model, samples, job_id, stop)
                 seconds = len(samples) / SAMPLE_RATE
                 if stop.is_set():
                     break
-                save_block(job_id, start, text, round(time.monotonic() - began, 1), round(seconds, 2))
+                save_block(job_id, start, text, round(time.monotonic() - began, 1), round(seconds, 2),
+                           audio_start=audio_start)
                 completed += 1
                 decoded_until = start + seconds
         if stop.is_set():
@@ -493,12 +571,12 @@ def transcribe_svt(job_id, job, url, full_program=False):
         set_status(job, "SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False):
+def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None):
     with sqlite3.connect(DATABASE) as db:
         db.execute(
-            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered)),
+            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered), audio_start),
         )
         db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
 
@@ -644,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
                     if entry is None:
                         continue
                     blocks = db.execute(
-                        "SELECT start, transcript, delay, music_filtered, bookmarked FROM job_blocks "
+                        "SELECT start, transcript, duration, delay, music_filtered, bookmarked, audio_start FROM job_blocks "
                         "WHERE job_id = ? ORDER BY start DESC LIMIT 60", (job_id,),
                     ).fetchall()
                     payload.append({
@@ -699,8 +777,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         query = parse_qs(request.query)
-        if request.path == "/sr-clip":
-            self.send_sr_clip(query)
+        if request.path in ("/sr-clip", "/svt-clip"):
+            self.send_live_clip(query, svt=request.path == "/svt-clip")
             return
         if request.path == "/bookmark":
             self.save_bookmark(query)
@@ -752,12 +830,12 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 201, {"job": job_id}
         self.json_response(response, payload)
 
-    def send_sr_clip(self, query):
+    def send_live_clip(self, query, svt):
         try:
             job_id = int(query.get("job", [""])[0])
             block = int(query.get("block", [""])[0])
             window = query.get("window") == ["1"]
-            if job_id <= 0 or block < 0:
+            if job_id <= 0 or block < 0 or (svt and not window):
                 raise ValueError
             if not window:
                 start = float(query.get("start", [""])[0])
@@ -769,17 +847,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         with sqlite3.connect(DATABASE) as db:
             row = db.execute(
-                "SELECT jobs.channel FROM jobs JOIN job_blocks ON job_blocks.job_id = jobs.id "
-                "WHERE jobs.id = ? AND job_blocks.start = ? AND jobs.episode_url IS NULL "
+                "SELECT jobs.channel, jobs.episode_url, jobs.svt_audio_format, job_blocks.audio_start, job_blocks.duration "
+                "FROM jobs JOIN job_blocks ON job_blocks.job_id = jobs.id "
+                "WHERE jobs.id = ? AND job_blocks.start = ? "
                 "AND (jobs.ended IS NULL OR jobs.ended >= ?)",
                 (job_id, block, time.time() - RETENTION),
             ).fetchone()
-        if row is None or row[0] not in CHANNELS or row[0] in (SVT_TEST, "testkanal"):
-            self.json_response(404, {"error": "SR-blocket finns inte längre."})
+        if row is None or row[0] not in CHANNELS or row[0] == "testkanal" or svt != (row[0] == SVT_TEST):
+            self.json_response(404, {"error": "Ljudblocket finns inte längre."})
             return
         try:
             audio_start = None
-            if window:
+            if svt:
+                _, episode_url, format_id, block_time, block_duration = row
+                if block_time is None or not format_id or not episode_url:
+                    raise UnusableBlock("Blocket saknar tidsstämpel från SVT:s liveström.")
+                try:
+                    track = svt_hls_audio(svt_info(episode_url), format_id)
+                    if not track:
+                        raise ValueError("Ljudspåret saknas")
+                    parts = timed_segments(media_playlist(track["url"]))
+                    audio_start, audio_end = clip_window(parts, block_time, block_duration)
+                    wav = clip_wav(parts, audio_start, audio_end - audio_start)
+                except Exception as error:
+                    logging.warning("Kunde inte hämta SVT-klipp: %s", type(error).__name__)
+                    raise UnusableBlock("Ljudet går inte längre att hämta ur SVT:s spolbuffert.") from error
+            elif window:
                 wav, audio_start = sr_clip(row[0], block, BLOCK_SECONDS, window_block=block)
             else:
                 wav = sr_clip(row[0], start, end - start)
@@ -824,6 +917,11 @@ def init_database(db):
         "PRIMARY KEY (job_id, start))"
     )
     block_columns = {row[1] for row in db.execute("PRAGMA table_info(job_blocks)")}
+    if "audio_start" not in block_columns:
+        db.execute("ALTER TABLE job_blocks ADD COLUMN audio_start REAL")
+    job_columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+    if "svt_audio_format" not in job_columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN svt_audio_format TEXT")
     if "bookmarked" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
     db.execute("UPDATE jobs SET ended = updated, status = 'Avbruten vid omstart' WHERE ended IS NULL")

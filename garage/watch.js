@@ -109,7 +109,10 @@ function initWatch() {
         button.type = 'button';
         button.textContent = '▶ Lyssna';
         button.onclick = () => listen(job, frame, block.start);
-        actions.append(button, clipButton(job.id, block.start, job.channel, block.transcript));
+        actions.append(button);
+      }
+      if (Number.isFinite(block.audio_start) || (!job.episode_url && job.sources.length)) {
+        actions.append(clipButton(job.id, block.start, job.channel, block.transcript, block.audio_start, block.duration));
       }
       const star = document.createElement('button');
       star.type = 'button';

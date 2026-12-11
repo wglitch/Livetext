@@ -746,7 +746,8 @@ const clipButton = (() => {
     link.href = selectedAudio();
     const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
       .toISOString().replaceAll(':', '-').slice(0, 19);
-    link.download = 'SR-' + selection.channel + '-' + timestamp + 'Z.wav';
+    const name = selection.svt ? 'SVT' : 'SR-' + selection.channel;
+    link.download = name + '-' + timestamp + 'Z.wav';
     link.click();
   };
   document.querySelector('#sr-clip-close').onclick = () => dialog.close();
@@ -761,7 +762,7 @@ const clipButton = (() => {
     clearPlayback();
   });
 
-  async function loadWindow(id, block, channel) {
+  async function loadWindow(id, block, channel, audioStart, duration) {
     const current = new AbortController();
     request?.abort();
     request = current;
@@ -770,10 +771,11 @@ const clipButton = (() => {
     timeline.hidden = times.hidden = gesture.hidden = true;
     preview.disabled = previewEnd.disabled = download.disabled = true;
     length.textContent = '';
-    feedback.textContent = 'Hämtar ljud från SR …';
+    const svt = Number.isFinite(audioStart);
+    feedback.textContent = 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
     try {
       const query = new URLSearchParams({job: id, block, window: '1'});
-      const response = await fetch('/sr-clip?' + query, {
+      const response = await fetch((svt ? '/svt-clip?' : '/sr-clip?') + query, {
         method: 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
       });
       if (!response.ok) {
@@ -793,10 +795,11 @@ const clipButton = (() => {
       const frames = Math.min(view.getUint32(40, true), data.byteLength - headerSize) / 4;
       if (!rate || !Number.isInteger(frames) || !frames) throw new Error('Ljudformatet kunde inte läsas.');
       const minimum = Math.min(frames, Math.round(rate / 2));
-      const first = Math.max(0, Math.min(frames - minimum, Math.round((block - origin) * rate)));
-      const last = Math.min(frames, Math.max(first + minimum, Math.round((block + 30 - origin) * rate)));
+      const absolute = svt ? audioStart : block;
+      const first = Math.max(0, Math.min(frames - minimum, Math.round((absolute - origin) * rate)));
+      const last = Math.min(frames, Math.max(first + minimum, Math.round((absolute + duration - origin) * rate)));
       const peaks = waveformPeaks(view, frames);
-      selection = {data, origin, rate, frames, bounds: [first, last], channel, peaks, peakScale: Math.max(512, ...peaks)};
+      selection = {data, origin, rate, frames, bounds: [first, last], channel, svt, peaks, peakScale: Math.max(512, ...peaks)};
       setZoom(-1, {animate: false});
       timeline.hidden = times.hidden = gesture.hidden = false;
       preview.disabled = previewEnd.disabled = download.disabled = false;
@@ -808,7 +811,7 @@ const clipButton = (() => {
     }
   }
 
-  return (id, block, channel, text) => {
+  return (id, block, channel, text, audioStart, duration = 30) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = 'Spara ljudklipp';
@@ -820,7 +823,7 @@ const clipButton = (() => {
       transcript.textContent = text || 'Ingen transkriberad text i blocket.';
       transcript.scrollTop = 0;
       dialog.showModal();
-      loadWindow(id, block, channel);
+      loadWindow(id, block, channel, audioStart, duration);
     };
     return button;
   };
@@ -1044,8 +1047,10 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     star.onclick = () => changeBookmark(row);
     showBookmark(row, Boolean(block.bookmarked));
     actions.append(play);
-    if (!localPage && !state.episode_url && state.sources.length && state.job.channel !== 'testkanal') {
-      actions.append(clipButton(state.job.id, block.start, state.job.channel, block.transcript));
+    if (!localPage && (Number.isFinite(block.audio_start) ||
+        (!state.episode_url && state.sources.length && state.job.channel !== 'testkanal'))) {
+      actions.append(clipButton(state.job.id, block.start, state.job.channel,
+        block.transcript, block.audio_start, block.duration));
     }
     actions.append(star);
     row.append(actions);
