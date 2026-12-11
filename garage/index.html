@@ -104,8 +104,14 @@ small { display: block; }
 #watch-panels .star[aria-pressed="true"] { background: #fff3c9; color: #806000; }
 #sr-clip { width: min(30rem, calc(100% - 3rem)); max-height: 85vh; box-sizing: border-box; border: 1px solid #aaa; border-radius: .9rem; }
 #sr-clip::backdrop { background: #0007; }
-#sr-clip label, #sr-clip audio { display: block; width: 100%; }
-#sr-clip input { width: 100%; margin: .4rem 0 .8rem; }
+#sr-clip audio { display: block; width: 100%; }
+#clip-timeline { position: relative; margin: .8rem 1rem; height: 6rem; background: #e9ecea; color: #23322a; }
+#clip-timeline canvas, #clip-selection { position: absolute; inset: 0; width: 100%; height: 100%; }
+#clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
+.clip-handle { position: absolute; top: 0; z-index: 1; width: 44px; height: 100%; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
+.clip-handle::after { content: ''; display: block; width: 13px; height: 100%; margin: auto; border: 2px solid #7d5700; border-radius: .3rem; background: #ffce42; }
+.clip-handle:focus-visible { z-index: 2; outline: 2px solid #125a9d; }
+#clip-times { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; font-variant-numeric: tabular-nums; }
 #sr-clip p { margin: .5rem 0; }
 </style>
 <header>
@@ -220,10 +226,16 @@ small { display: block; }
 </div>
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
   <h2 id="sr-clip-title">Spara ljudklipp</h2>
-  <label for="sr-clip-start">Början <output id="sr-clip-start-time" for="sr-clip-start"></output></label>
-  <input id="sr-clip-start" type="range" min="-30" max="60" step="0.5">
-  <label for="sr-clip-end">Slut <output id="sr-clip-end-time" for="sr-clip-end"></output></label>
-  <input id="sr-clip-end" type="range" min="-30" max="60" step="0.5">
+  <div id="clip-timeline" hidden>
+    <canvas aria-hidden="true"></canvas>
+    <div id="clip-selection" aria-hidden="true"></div>
+    <button id="sr-clip-start" class="clip-handle" type="button" role="slider" aria-label="Klippets början"></button>
+    <button id="sr-clip-end" class="clip-handle" type="button" role="slider" aria-label="Klippets slut"></button>
+  </div>
+  <div id="clip-times" hidden>
+    <span>Början <output id="sr-clip-start-time"></output></span>
+    <span>Slut <output id="sr-clip-end-time"></output></span>
+  </div>
   <p id="sr-clip-length"></p>
   <button id="sr-clip-preview" type="button">Provlyssna</button>
   <button id="sr-clip-download" type="button">Ladda ner WAV</button>
@@ -496,10 +508,12 @@ let maxActiveJobs = 3;
 
 const clipButton = (() => {
   const dialog = document.querySelector('#sr-clip');
-  const start = document.querySelector('#sr-clip-start');
-  const end = document.querySelector('#sr-clip-end');
-  const startTime = document.querySelector('#sr-clip-start-time');
-  const endTime = document.querySelector('#sr-clip-end-time');
+  const timeline = document.querySelector('#clip-timeline');
+  const canvas = timeline.querySelector('canvas');
+  const highlight = document.querySelector('#clip-selection');
+  const times = document.querySelector('#clip-times');
+  const handles = [document.querySelector('#sr-clip-start'), document.querySelector('#sr-clip-end')];
+  const outputs = [document.querySelector('#sr-clip-start-time'), document.querySelector('#sr-clip-end-time')];
   const length = document.querySelector('#sr-clip-length');
   const feedback = document.querySelector('#sr-clip-status');
   const preview = document.querySelector('#sr-clip-preview');
@@ -508,84 +522,191 @@ const clipButton = (() => {
   const clipClock = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Europe/Stockholm', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 1,
   });
-  let selection;
+  const decimal = new Intl.NumberFormat('sv-SE', {maximumFractionDigits: 1});
+  const headerSize = 44;
   let request;
+  let selection;
   let clipUrl;
 
-  function clearAudio() {
-    request?.abort();
-    request = undefined;
+  function clearPlayback() {
     clipAudio.pause();
     clipAudio.removeAttribute('src');
     clipAudio.load();
     clipAudio.hidden = true;
     if (clipUrl) URL.revokeObjectURL(clipUrl);
     clipUrl = undefined;
-    preview.disabled = download.disabled = false;
   }
 
-  function update(event) {
-    if (+start.value >= +end.value) {
-      if (event?.target === start) start.value = +end.value - 0.5;
-      else end.value = +start.value + 0.5;
-    }
-    startTime.value = clipClock.format((selection.block + +start.value) * 1000);
-    endTime.value = clipClock.format((selection.block + +end.value) * 1000);
-    length.textContent = (+end.value - +start.value).toLocaleString('sv-SE') + ' sekunder';
-    feedback.textContent = '';
-    clearAudio();
-  }
-
-  async function getClip(save) {
-    if (!clipUrl) {
-      const current = new AbortController();
-      request = current;
-      preview.disabled = download.disabled = true;
-      feedback.textContent = 'Hämtar klippet från SR …';
-      try {
-        const {id, block} = selection;
-        const query = new URLSearchParams({job: id, block, start: block + +start.value, end: block + +end.value});
-        const response = await fetch('/sr-clip?' + query, {
-          method: 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
-        });
-        if (!response.ok) {
-          const data = await response.json();
-          throw new Error(data.error || 'Kunde inte hämta klippet.');
-        }
-        const blob = await response.blob();
-        if (request !== current) return;
-        clipUrl = URL.createObjectURL(blob);
-        feedback.textContent = '';
-      } catch (error) {
-        if (request === current) feedback.textContent = error.message || 'Kunde inte hämta klippet.';
-        return;
-      } finally {
-        if (request === current) {
-          request = undefined;
-          preview.disabled = download.disabled = false;
-        }
+  function drawWaveform() {
+    const {view, frames} = selection;
+    canvas.width = 480;
+    canvas.height = 120;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#294239';
+    const bars = 160;
+    const peaks = [];
+    for (let bar = 0; bar < bars; bar++) {
+      const first = Math.floor(frames * bar / bars);
+      const last = Math.floor(frames * (bar + 1) / bars);
+      let peak = 0;
+      for (let frame = first; frame < last; frame += 4) {
+        const offset = headerSize + frame * 4;
+        peak = Math.max(peak, Math.abs(view.getInt16(offset, true)), Math.abs(view.getInt16(offset + 2, true)));
       }
+      peaks.push(peak);
     }
-    if (save) {
-      const link = document.createElement('a');
-      link.href = clipUrl;
-      const timestamp = new Date((selection.block + +start.value) * 1000).toISOString().replaceAll(':', '-').slice(0, 19);
-      link.download = 'SR-' + selection.channel + '-' + timestamp + 'Z.wav';
-      link.click();
-    } else {
-      audio.pause();
-      if (clipAudio.src !== clipUrl) clipAudio.src = clipUrl;
-      clipAudio.currentTime = 0;
-      clipAudio.hidden = false;
-      clipAudio.play().catch(() => { if (!clipAudio.hidden) feedback.textContent = 'Tryck på spela i klippets ljudspelare.'; });
-    }
+    const scale = Math.max(512, ...peaks);
+    peaks.forEach((peak, index) => {
+      const height = Math.max(2, 100 * peak / scale);
+      context.fillRect(index * 3, (120 - height) / 2, 2, height);
+    });
   }
 
-  start.oninput = end.oninput = update;
-  preview.onclick = () => getClip(false);
-  download.onclick = () => getClip(true);
+  function updateSelection() {
+    const {bounds, origin, frames, rate} = selection;
+    const minimum = Math.min(frames, Math.round(rate / 2));
+    const percentages = bounds.map(frame => frame / frames * 100);
+    highlight.style.left = percentages[0] + '%';
+    highlight.style.right = (100 - percentages[1]) + '%';
+    handles.forEach((handle, index) => {
+      const min = index === 0 ? 0 : bounds[0] + minimum;
+      const max = index === 0 ? bounds[1] - minimum : frames;
+      const time = clipClock.format((origin + bounds[index] / rate) * 1000);
+      handle.style.left = percentages[index] + '%';
+      handle.setAttribute('aria-valuemin', min / rate);
+      handle.setAttribute('aria-valuemax', max / rate);
+      handle.setAttribute('aria-valuenow', bounds[index] / rate);
+      handle.setAttribute('aria-valuetext', time);
+      outputs[index].value = time;
+    });
+    length.textContent = decimal.format((bounds[1] - bounds[0]) / rate) + ' sekunder markerade';
+  }
+
+  function moveHandle(index, frame) {
+    const {bounds, frames, rate} = selection;
+    const minimum = Math.min(frames, Math.round(rate / 2));
+    const min = index === 0 ? 0 : bounds[0] + minimum;
+    const max = index === 0 ? bounds[1] - minimum : frames;
+    const next = Math.max(min, Math.min(max, Math.round(frame)));
+    if (bounds[index] === next) return;
+    bounds[index] = next;
+    clearPlayback();
+    feedback.textContent = '';
+    updateSelection();
+  }
+
+  handles.forEach((handle, index) => {
+    let drag;
+    handle.onpointerdown = event => {
+      if (!selection || event.button !== 0) return;
+      handle.setPointerCapture(event.pointerId);
+      handle.focus();
+      drag = {id: event.pointerId, x: event.clientX, frame: selection.bounds[index]};
+    };
+    handle.onpointermove = event => {
+      if (drag?.id !== event.pointerId || !selection) return;
+      const fraction = (event.clientX - drag.x) / timeline.clientWidth;
+      moveHandle(index, drag.frame + fraction * selection.frames);
+    };
+    handle.onlostpointercapture = () => { drag = undefined; };
+    handle.onkeydown = event => {
+      if (!selection) return;
+      const {bounds, frames, rate} = selection;
+      const step = rate * (event.shiftKey ? 1 : 0.1);
+      const key = event.key;
+      let next;
+      if (key === 'ArrowLeft' || key === 'ArrowDown') next = bounds[index] - step;
+      else if (key === 'ArrowRight' || key === 'ArrowUp') next = bounds[index] + step;
+      else if (key === 'Home') next = 0;
+      else if (key === 'End') next = frames;
+      else return;
+      event.preventDefault();
+      moveHandle(index, next);
+    };
+  });
+
+  function selectedAudio() {
+    if (clipUrl) return clipUrl;
+    const {data, bounds} = selection;
+    const header = data.slice(0, headerSize);
+    const headerView = new DataView(header);
+    const pcm = new Uint8Array(data, headerSize + bounds[0] * 4, (bounds[1] - bounds[0]) * 4);
+    headerView.setUint32(4, headerSize - 8 + pcm.byteLength, true);
+    headerView.setUint32(40, pcm.byteLength, true);
+    clipUrl = URL.createObjectURL(new Blob([header, pcm], {type: 'audio/wav'}));
+    return clipUrl;
+  }
+
+  preview.onclick = () => {
+    const url = selectedAudio();
+    if (clipAudio.src !== url) clipAudio.src = url;
+    clipAudio.currentTime = 0;
+    clipAudio.hidden = false;
+    clipAudio.play().catch(() => { if (!clipAudio.hidden) feedback.textContent = 'Tryck på spela i klippets ljudspelare.'; });
+  };
+  download.onclick = () => {
+    const link = document.createElement('a');
+    link.href = selectedAudio();
+    const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
+      .toISOString().replaceAll(':', '-').slice(0, 19);
+    link.download = 'SR-' + selection.channel + '-' + timestamp + 'Z.wav';
+    link.click();
+  };
   document.querySelector('#sr-clip-close').onclick = () => dialog.close();
-  dialog.addEventListener('close', clearAudio);
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    request?.abort();
+    request = undefined;
+    selection = undefined;
+    clearPlayback();
+  });
+
+  async function loadWindow(id, block, channel) {
+    const current = new AbortController();
+    request?.abort();
+    request = current;
+    selection = undefined;
+    clearPlayback();
+    timeline.hidden = times.hidden = true;
+    preview.disabled = download.disabled = true;
+    length.textContent = '';
+    feedback.textContent = 'Hämtar ljud från SR …';
+    try {
+      const query = new URLSearchParams({job: id, block, window: '1'});
+      const response = await fetch('/sr-clip?' + query, {
+        method: 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || 'Kunde inte hämta ljudet.');
+      }
+      const start = response.headers.get('X-Livetext-Audio-Start');
+      const origin = Number(start);
+      const data = await response.arrayBuffer();
+      if (request !== current || !dialog.open) return;
+      const view = new DataView(data);
+      if (start === null || !Number.isFinite(origin) || data.byteLength <= headerSize ||
+          view.getUint16(22, true) !== 2 || view.getUint16(34, true) !== 16) {
+        throw new Error('Ljudformatet kunde inte läsas.');
+      }
+      const rate = view.getUint32(24, true);
+      const frames = Math.min(view.getUint32(40, true), data.byteLength - headerSize) / 4;
+      if (!rate || !Number.isInteger(frames) || !frames) throw new Error('Ljudformatet kunde inte läsas.');
+      const minimum = Math.min(frames, Math.round(rate / 2));
+      const first = Math.max(0, Math.min(frames - minimum, Math.round((block - origin) * rate)));
+      const last = Math.min(frames, Math.max(first + minimum, Math.round((block + 30 - origin) * rate)));
+      selection = {data, view, origin, rate, frames, bounds: [first, last], channel};
+      drawWaveform();
+      updateSelection();
+      timeline.hidden = times.hidden = false;
+      preview.disabled = download.disabled = false;
+      feedback.textContent = '';
+    } catch (error) {
+      if (request === current && dialog.open) feedback.textContent = error.message || 'Kunde inte hämta ljudet.';
+    } finally {
+      if (request === current) request = undefined;
+    }
+  }
 
   return (id, block, channel) => {
     const button = document.createElement('button');
@@ -596,11 +717,8 @@ const clipButton = (() => {
       seekingToBlock = false;
       audio.pause();
       restoreSound();
-      selection = {id, block, channel};
-      start.value = 0;
-      end.value = 30;
-      update();
       dialog.showModal();
+      loadWindow(id, block, channel);
     };
     return button;
   };

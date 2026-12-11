@@ -216,7 +216,21 @@ def read_block(parts, start, duration=BLOCK_SECONDS):
     return samples
 
 
-def sr_clip(channel, start, duration):
+def sr_clip_window(parts, block):
+    ranges = []
+    for start, end, segment in parts:
+        if ranges and not segment.discontinuity and abs(start - ranges[-1][1]) <= 0.25:
+            ranges[-1] = (ranges[-1][0], end)
+        else:
+            ranges.append((start, end))
+    first, last = max(ranges, key=lambda span: min(span[1], block + BLOCK_SECONDS) - max(span[0], block),
+                      default=(block, block))
+    if min(last, block + BLOCK_SECONDS) - max(first, block) < 0.5:
+        raise UnusableBlock("SR-blocket ligger utanför spolbufferten")
+    return max(first, block - 10), min(last, block + BLOCK_SECONDS + 10)
+
+
+def sr_clip(channel, start, duration, window_block=None):
     rate = 48000
     for url in CHANNELS[channel]:
         try:
@@ -224,7 +238,11 @@ def sr_clip(channel, start, duration):
             if manifest.is_variant:
                 variant = max(manifest.playlists, key=lambda item: item.stream_info.bandwidth)
                 manifest = playlist(variant.absolute_uri)
-            pcm = decode_sr_audio(timed_segments(manifest), start, duration,
+            parts = timed_segments(manifest)
+            if window_block is not None:
+                start, end = sr_clip_window(parts, window_block)
+                duration = end - start
+            pcm = decode_sr_audio(parts, start, duration,
                                   ["-ac", "2", "-ar", str(rate), "-f", "s16le"])
             if len(pcm) < (duration - 0.05) * rate * 4:
                 raise UnusableBlock("Ljudet täcker inte hela klippet")
@@ -235,6 +253,8 @@ def sr_clip(channel, start, duration):
         with wave.open(output, "wb") as wav:
             wav.setparams((2, 2, rate, 0, "NONE", "not compressed"))
             wav.writeframes(pcm)
+        if window_block is not None:
+            return output.getvalue(), start
         return output.getvalue()
     raise UnusableBlock("Det valda ljudet finns inte i SR:s tillgängliga spolbuffert. Prova ett nyare eller kortare klipp.")
 
@@ -562,12 +582,14 @@ def run_job(job_id, job, svt_url, full_program):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_body(self, code, content_type, body, content_security_policy=None):
+    def send_body(self, code, content_type, body, content_security_policy=None, audio_start=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         if content_security_policy:
             self.send_header("Content-Security-Policy", content_security_policy)
         self.send_header("Cache-Control", "no-store")
+        if audio_start is not None:
+            self.send_header("X-Livetext-Audio-Start", str(audio_start))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -734,11 +756,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             job_id = int(query.get("job", [""])[0])
             block = int(query.get("block", [""])[0])
-            start = float(query.get("start", [""])[0])
-            end = float(query.get("end", [""])[0])
-            if not (job_id > 0 and block >= 0 and block - 30 <= start < end <= block + 60
-                    and end - start >= 0.5):
+            window = query.get("window") == ["1"]
+            if job_id <= 0 or block < 0:
                 raise ValueError
+            if not window:
+                start = float(query.get("start", [""])[0])
+                end = float(query.get("end", [""])[0])
+                if not (block - 30 <= start < end <= block + 60 and end - start >= 0.5):
+                    raise ValueError
         except ValueError:
             self.json_response(400, {"error": "Ogiltiga klipptider."})
             return
@@ -753,11 +778,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(404, {"error": "SR-blocket finns inte längre."})
             return
         try:
-            wav = sr_clip(row[0], start, end - start)
+            audio_start = None
+            if window:
+                wav, audio_start = sr_clip(row[0], block, BLOCK_SECONDS, window_block=block)
+            else:
+                wav = sr_clip(row[0], start, end - start)
         except UnusableBlock as error:
             self.json_response(409, {"error": str(error)})
             return
-        self.send_body(200, "audio/wav", wav)
+        self.send_body(200, "audio/wav", wav, audio_start=audio_start)
 
     def save_bookmark(self, query):
         try:
