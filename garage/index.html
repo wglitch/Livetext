@@ -109,8 +109,12 @@ small { display: block; }
 #clip-timeline canvas, #clip-selection { position: absolute; inset: 0; width: 100%; height: 100%; }
 #clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
 .clip-handle { position: absolute; top: 100%; z-index: 1; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
-.clip-handle::before { content: ''; position: absolute; bottom: 100%; left: 50%; width: 2px; height: 5rem; transform: translateX(-50%); background: #302200; pointer-events: none; }
-.clip-handle::after { content: ''; position: absolute; top: 0; left: 50%; width: 18px; height: 21px; transform: translateX(-50%); border: 2px solid #7d5700; border-radius: 0 0 .35rem .35rem; background: #ffce42; }
+.clip-handle::before { content: ''; position: absolute; bottom: 100%; width: 2px; height: 5rem; background: #956700; pointer-events: none; }
+.clip-handle::after { content: ''; position: absolute; top: 0; width: 18px; height: 21px; box-sizing: border-box; border: 3px solid #956700; background: #ffce42; }
+#sr-clip-start::before { right: 50%; }
+#sr-clip-end::before { left: 50%; }
+#sr-clip-start::after { right: 50%; border-right: 0; border-radius: .35rem 0 0 .35rem; }
+#sr-clip-end::after { left: 50%; border-left: 0; border-radius: 0 .35rem .35rem 0; }
 #clip-transcript { max-height: 22vh; overflow: auto; border: 1px solid #bbb; border-radius: .45rem; padding: .5rem; white-space: pre-wrap; }
 #clip-zoom { display: flex; flex-wrap: wrap; gap: .3rem; }
 #clip-zoom button { padding: .35rem .55rem; }
@@ -238,7 +242,7 @@ small { display: block; }
     <button id="clip-zoom-end" type="button" aria-pressed="false">Zooma slutet</button>
   </div>
   <div id="clip-timeline" hidden>
-    <canvas aria-hidden="true"></canvas>
+    <canvas width="480" height="120" aria-hidden="true"></canvas>
     <div id="clip-selection" aria-hidden="true"></div>
     <button id="sr-clip-start" class="clip-handle" type="button" role="slider" aria-label="Klippets början"></button>
     <button id="sr-clip-end" class="clip-handle" type="button" role="slider" aria-label="Klippets slut"></button>
@@ -541,6 +545,10 @@ const clipButton = (() => {
   let request;
   let selection;
   let clipUrl;
+  let zoomFrame;
+  let targetViewport;
+  let draggingHandle;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   function clearPlayback() {
     clipAudio.pause();
@@ -551,29 +559,33 @@ const clipButton = (() => {
     clipUrl = undefined;
   }
 
-  function drawWaveform() {
-    const {view, viewport: [from, to]} = selection;
-    canvas.width = 480;
-    canvas.height = 120;
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#294239';
-    const bars = 160;
-    const peaks = [];
-    for (let bar = 0; bar < bars; bar++) {
-      const first = Math.floor(from + (to - from) * bar / bars);
-      const last = Math.floor(from + (to - from) * (bar + 1) / bars);
-      let peak = 0;
+  function waveformPeaks(view, frames) {
+    const peaks = new Uint16Array(Math.min(1600, frames));
+    for (let bin = 0; bin < peaks.length; bin++) {
+      const first = Math.floor(frames * bin / peaks.length);
+      const last = Math.floor(frames * (bin + 1) / peaks.length);
       for (let frame = first; frame < last; frame += 4) {
         const offset = headerSize + frame * 4;
-        peak = Math.max(peak, Math.abs(view.getInt16(offset, true)), Math.abs(view.getInt16(offset + 2, true)));
+        peaks[bin] = Math.max(peaks[bin], Math.abs(view.getInt16(offset, true)), Math.abs(view.getInt16(offset + 2, true)));
       }
-      peaks.push(peak);
     }
-    const scale = Math.max(512, ...peaks);
-    peaks.forEach((peak, index) => {
-      const height = Math.max(2, 100 * peak / scale);
-      context.fillRect(index * 3, (120 - height) / 2, 2, height);
-    });
+    return peaks;
+  }
+
+  function drawWaveform() {
+    const {peaks, frames, viewport: [from, to], peakScale} = selection;
+    const context = canvas.getContext('2d');
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#294239';
+    const bars = 160;
+    for (let bar = 0; bar < bars; bar++) {
+      const first = Math.floor((from + (to - from) * bar / bars) * peaks.length / frames);
+      const last = Math.min(peaks.length, Math.ceil((from + (to - from) * (bar + 1) / bars) * peaks.length / frames));
+      let peak = 0;
+      for (let bin = first; bin < last; bin++) peak = Math.max(peak, peaks[bin]);
+      const height = Math.max(2, 100 * peak / peakScale);
+      context.fillRect(bar * 3, (120 - height) / 2, 2, height);
+    }
   }
 
   function updateSelection() {
@@ -586,8 +598,8 @@ const clipButton = (() => {
       const min = index === 0 ? 0 : bounds[0] + minimum;
       const max = index === 0 ? bounds[1] - minimum : frames;
       const time = clipClock.format((origin + bounds[index] / rate) * 1000);
-      handle.hidden = bounds[index] < from || bounds[index] > to;
-      handle.style.left = percentages[index] + '%';
+      handle.hidden = draggingHandle !== index && (bounds[index] < from || bounds[index] > to);
+      handle.style.left = Math.max(0, Math.min(100, percentages[index])) + '%';
       handle.setAttribute('aria-valuemin', min / rate);
       handle.setAttribute('aria-valuemax', max / rate);
       handle.setAttribute('aria-valuenow', bounds[index] / rate);
@@ -597,14 +609,43 @@ const clipButton = (() => {
     length.textContent = decimal.format((bounds[1] - bounds[0]) / rate) + ' sekunder markerade';
   }
 
-  function setZoom(index) {
-    const {bounds, frames, rate} = selection;
-    const span = Math.min(frames, rate * 10);
-    const from = index < 0 ? 0 : Math.max(0, Math.min(frames - span, bounds[index] - Math.floor(span / 2)));
-    selection.viewport = [from, index < 0 ? frames : from + span];
-    zoomButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === index + 1)));
+  function drawViewport() {
     drawWaveform();
     updateSelection();
+  }
+
+  function animateZoom(now) {
+    zoomFrame = undefined;
+    if (!selection || !targetViewport) return;
+    const {viewport} = selection;
+    const elapsed = Math.min(50, Math.max(1, now - selection.zoomTime));
+    selection.zoomTime = now;
+    const ease = 1 - Math.exp(-elapsed / 55);
+    const settled = viewport.every((value, index) => Math.abs(targetViewport[index] - value) < 8);
+    selection.viewport = settled ? targetViewport :
+      viewport.map((value, index) => value + (targetViewport[index] - value) * ease);
+    drawViewport();
+    if (!settled) zoomFrame = requestAnimationFrame(animateZoom);
+  }
+
+  function setZoom(index, {animate = true, anchor = 0.5, direction = 0} = {}) {
+    const {bounds, frames, rate} = selection;
+    const span = Math.min(frames, rate * 10);
+    const extra = direction ? Math.min(frames - span, rate) : 0;
+    const size = span + extra;
+    const from = index < 0 ? 0 : Math.max(0, Math.min(frames - size,
+      bounds[index] - span * anchor - (direction < 0 ? extra : 0)));
+    targetViewport = [from, index < 0 ? frames : from + size];
+    zoomButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === index + 1)));
+    if (!animate || reducedMotion.matches) {
+      cancelAnimationFrame(zoomFrame);
+      zoomFrame = undefined;
+      selection.viewport = targetViewport;
+      drawViewport();
+    } else if (zoomFrame === undefined) {
+      selection.zoomTime = performance.now();
+      zoomFrame = requestAnimationFrame(animateZoom);
+    }
   }
 
   zoomButtons.forEach((button, index) => {
@@ -619,7 +660,7 @@ const clipButton = (() => {
     const next = Math.max(min, Math.min(max, Math.round(frame)));
     if (bounds[index] === next) return;
     bounds[index] = next;
-    clearPlayback();
+    if (clipUrl) clearPlayback();
     feedback.textContent = '';
     const [from, to] = selection.viewport;
     if (fromKeyboard && (next < from || next > to)) setZoom(index);
@@ -629,19 +670,32 @@ const clipButton = (() => {
   handles.forEach((handle, index) => {
     let drag;
     handle.onpointerdown = event => {
-      if (!selection || event.button !== 0) return;
+      if (!selection || draggingHandle !== undefined || event.button !== 0) return;
+      draggingHandle = index;
       handle.setPointerCapture(event.pointerId);
       handle.focus();
-      drag = {id: event.pointerId, x: event.clientX, frame: selection.bounds[index]};
+      const [from, to] = selection.viewport;
+      const anchor = (selection.bounds[index] - from) / (to - from);
+      drag = {id: event.pointerId, x: event.clientX, anchor, direction: 0};
+      setZoom(index, {anchor});
     };
     handle.onpointermove = event => {
       if (drag?.id !== event.pointerId || !selection) return;
       const [from, to] = selection.viewport;
-      const fraction = (event.clientX - drag.x) / timeline.clientWidth;
-      const frame = drag.frame + fraction * (to - from);
-      moveHandle(index, Math.max(from, Math.min(to, frame)));
+      const delta = event.clientX - drag.x;
+      drag.x = event.clientX;
+      const fraction = delta / timeline.clientWidth;
+      if (Math.abs(delta) >= 1) drag.direction = Math.sign(delta);
+      drag.anchor = Math.max(0.08, Math.min(0.92, drag.anchor + fraction));
+      moveHandle(index, selection.bounds[index] + fraction * (to - from));
+      setZoom(index, drag);
     };
-    handle.onlostpointercapture = () => { drag = undefined; };
+    handle.onlostpointercapture = () => {
+      if (!drag) return;
+      drag = undefined;
+      draggingHandle = undefined;
+      if (selection && dialog.open) setZoom(-1);
+    };
     handle.onkeydown = event => {
       if (!selection) return;
       const {bounds, frames, rate} = selection;
@@ -691,6 +745,8 @@ const clipButton = (() => {
     request?.abort();
     request = undefined;
     selection = undefined;
+    cancelAnimationFrame(zoomFrame);
+    zoomFrame = undefined;
     clearPlayback();
   });
 
@@ -728,8 +784,9 @@ const clipButton = (() => {
       const minimum = Math.min(frames, Math.round(rate / 2));
       const first = Math.max(0, Math.min(frames - minimum, Math.round((block - origin) * rate)));
       const last = Math.min(frames, Math.max(first + minimum, Math.round((block + 30 - origin) * rate)));
-      selection = {data, view, origin, rate, frames, bounds: [first, last], channel};
-      setZoom(-1);
+      const peaks = waveformPeaks(view, frames);
+      selection = {data, origin, rate, frames, bounds: [first, last], channel, peaks, peakScale: Math.max(512, ...peaks)};
+      setZoom(-1, {animate: false});
       timeline.hidden = times.hidden = zoom.hidden = false;
       preview.disabled = download.disabled = false;
       feedback.textContent = '';
