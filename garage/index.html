@@ -105,12 +105,12 @@ small { display: block; }
 #sr-clip { width: min(30rem, calc(100% - 3rem)); max-height: 85vh; box-sizing: border-box; border: 1px solid #aaa; border-radius: .9rem; }
 #sr-clip::backdrop { background: #0007; }
 #sr-clip audio { display: block; width: 100%; }
-#clip-timeline { position: relative; margin: .6rem 1.4rem 3.25rem; height: 5rem; background: #e9ecea; color: #23322a; }
+#clip-timeline { position: relative; margin: .6rem 1.4rem .8rem; height: 5rem; background: #e9ecea; color: #23322a; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #clip-timeline canvas, #clip-selection { position: absolute; inset: 0; width: 100%; height: 100%; }
 #clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
-.clip-handle { position: absolute; top: 100%; z-index: 1; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
-.clip-handle::before { content: ''; position: absolute; bottom: 100%; width: 2px; height: 5rem; background: #956700; pointer-events: none; }
-.clip-handle::after { content: ''; position: absolute; top: 0; width: 18px; height: 21px; box-sizing: border-box; border: 3px solid #956700; background: #ffce42; }
+.clip-handle { position: absolute; top: 0; z-index: 1; width: 44px; height: 100%; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
+.clip-handle::before { content: ''; position: absolute; top: 0; width: 2px; height: 100%; background: #956700; pointer-events: none; }
+.clip-handle::after { content: ''; position: absolute; top: 0; width: 15px; height: 100%; box-sizing: border-box; border: 3px solid #956700; background: #ffce4266; }
 #sr-clip-start::before { right: 50%; }
 #sr-clip-end::before { left: 50%; }
 #sr-clip-start::after { right: 50%; border-right: 0; border-radius: .35rem 0 0 .35rem; }
@@ -548,7 +548,9 @@ const clipButton = (() => {
   let zoomFrame;
   let targetViewport;
   let draggingHandle;
+  let heldZoom;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  timeline.oncontextmenu = event => event.preventDefault();
 
   function clearPlayback() {
     clipAudio.pause();
@@ -617,6 +619,12 @@ const clipButton = (() => {
   function animateZoom(now) {
     zoomFrame = undefined;
     if (!selection || !targetViewport) return;
+    const holdProgress = heldZoom
+      ? Math.max(0, Math.min(1, (now - heldZoom.since - 250) / 1000))
+      : 1;
+    if (heldZoom) {
+      targetViewport = zoomBounds(draggingHandle, heldZoom.anchor, heldZoom.direction, 10 - 6 * holdProgress);
+    }
     const {viewport} = selection;
     const elapsed = Math.min(50, Math.max(1, now - selection.zoomTime));
     selection.zoomTime = now;
@@ -625,17 +633,21 @@ const clipButton = (() => {
     selection.viewport = settled ? targetViewport :
       viewport.map((value, index) => value + (targetViewport[index] - value) * ease);
     drawViewport();
-    if (!settled) zoomFrame = requestAnimationFrame(animateZoom);
+    if (!settled || holdProgress < 1) zoomFrame = requestAnimationFrame(animateZoom);
   }
 
-  function setZoom(index, {animate = true, anchor = 0.5, direction = 0} = {}) {
+  function zoomBounds(index, anchor, direction, seconds) {
     const {bounds, frames, rate} = selection;
-    const span = Math.min(frames, rate * 10);
+    const span = Math.min(frames, rate * seconds);
     const extra = direction ? Math.min(frames - span, rate) : 0;
     const size = span + extra;
     const from = index < 0 ? 0 : Math.max(0, Math.min(frames - size,
       bounds[index] - span * anchor - (direction < 0 ? extra : 0)));
-    targetViewport = [from, index < 0 ? frames : from + size];
+    return [from, index < 0 ? frames : from + size];
+  }
+
+  function setZoom(index, {animate = true, anchor = 0.5, direction = 0} = {}) {
+    targetViewport = zoomBounds(index, anchor, direction, 10);
     zoomButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === index + 1)));
     if (!animate || reducedMotion.matches) {
       cancelAnimationFrame(zoomFrame);
@@ -671,12 +683,14 @@ const clipButton = (() => {
     let drag;
     handle.onpointerdown = event => {
       if (!selection || draggingHandle !== undefined || event.button !== 0) return;
+      event.preventDefault();
       draggingHandle = index;
       handle.setPointerCapture(event.pointerId);
-      handle.focus();
+      handle.focus({preventScroll: true});
       const [from, to] = selection.viewport;
       const anchor = (selection.bounds[index] - from) / (to - from);
-      drag = {id: event.pointerId, x: event.clientX, anchor, direction: 0};
+      drag = {id: event.pointerId, x: event.clientX, anchor, direction: 0, since: performance.now()};
+      if (!reducedMotion.matches) heldZoom = drag;
       setZoom(index, {anchor});
     };
     handle.onpointermove = event => {
@@ -693,6 +707,7 @@ const clipButton = (() => {
     handle.onlostpointercapture = () => {
       if (!drag) return;
       drag = undefined;
+      heldZoom = undefined;
       draggingHandle = undefined;
       if (selection && dialog.open) setZoom(-1);
     };
@@ -745,6 +760,7 @@ const clipButton = (() => {
     request?.abort();
     request = undefined;
     selection = undefined;
+    heldZoom = undefined;
     cancelAnimationFrame(zoomFrame);
     zoomFrame = undefined;
     clearPlayback();
