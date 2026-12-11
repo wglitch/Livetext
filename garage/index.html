@@ -110,15 +110,12 @@ small { display: block; }
 #clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
 .clip-handle { position: absolute; top: 0; z-index: 1; width: 44px; height: 100%; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
 .clip-handle::before { content: ''; position: absolute; top: 0; width: 2px; height: 100%; background: #956700; pointer-events: none; }
-.clip-handle::after { content: ''; position: absolute; top: 0; width: 15px; height: 100%; box-sizing: border-box; border: 3px solid #956700; background: #ffce4266; }
+.clip-handle::after { content: ''; position: absolute; top: 0; width: 15px; height: 100%; box-sizing: border-box; border: 3px solid #956700; background: #ffce42; }
 #sr-clip-start::before { right: 50%; }
 #sr-clip-end::before { left: 50%; }
 #sr-clip-start::after { right: 50%; border-right: 0; border-radius: .35rem 0 0 .35rem; }
 #sr-clip-end::after { left: 50%; border-left: 0; border-radius: 0 .35rem .35rem 0; }
 #clip-transcript { max-height: 22vh; overflow: auto; border: 1px solid #bbb; border-radius: .45rem; padding: .5rem; white-space: pre-wrap; }
-#clip-zoom { display: flex; flex-wrap: wrap; gap: .3rem; }
-#clip-zoom button { padding: .35rem .55rem; }
-#clip-zoom button[aria-pressed="true"] { background: #ffedb0; color: #302200; }
 .clip-handle:focus-visible { z-index: 2; outline: 2px solid #125a9d; }
 #clip-times { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; font-variant-numeric: tabular-nums; }
 #sr-clip p { margin: .5rem 0; }
@@ -236,11 +233,7 @@ small { display: block; }
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
   <h2 id="sr-clip-title">Spara ljudklipp</h2>
   <div id="clip-transcript" role="region" aria-label="Blockets transkribering" tabindex="0"></div>
-  <div id="clip-zoom" aria-label="Zooma ljudkurvan" hidden>
-    <button id="clip-zoom-all" type="button" aria-pressed="true">Hela kurvan</button>
-    <button id="clip-zoom-start" type="button" aria-pressed="false">Zooma början</button>
-    <button id="clip-zoom-end" type="button" aria-pressed="false">Zooma slutet</button>
-  </div>
+  <p id="clip-gesture" hidden>Dra i sidled för att klippa. Dra uppåt medan du håller kvar för att zooma.</p>
   <div id="clip-timeline" hidden>
     <canvas width="480" height="120" aria-hidden="true"></canvas>
     <div id="clip-selection" aria-hidden="true"></div>
@@ -252,7 +245,8 @@ small { display: block; }
     <span>Slut <output id="sr-clip-end-time"></output></span>
   </div>
   <p id="sr-clip-length"></p>
-  <button id="sr-clip-preview" type="button">Provlyssna</button>
+  <button id="sr-clip-preview" type="button">Provlyssna från början</button>
+  <button id="sr-clip-preview-end" type="button">Provlyssna slutet</button>
   <button id="sr-clip-download" type="button">Ladda ner WAV</button>
   <button id="sr-clip-close" type="button">Stäng</button>
   <p id="sr-clip-status" role="status"></p>
@@ -528,13 +522,13 @@ const clipButton = (() => {
   const highlight = document.querySelector('#clip-selection');
   const times = document.querySelector('#clip-times');
   const transcript = document.querySelector('#clip-transcript');
-  const zoom = document.querySelector('#clip-zoom');
-  const zoomButtons = [...zoom.querySelectorAll('button')];
+  const gesture = document.querySelector('#clip-gesture');
   const handles = [document.querySelector('#sr-clip-start'), document.querySelector('#sr-clip-end')];
   const outputs = [document.querySelector('#sr-clip-start-time'), document.querySelector('#sr-clip-end-time')];
   const length = document.querySelector('#sr-clip-length');
   const feedback = document.querySelector('#sr-clip-status');
   const preview = document.querySelector('#sr-clip-preview');
+  const previewEnd = document.querySelector('#sr-clip-preview-end');
   const download = document.querySelector('#sr-clip-download');
   const clipAudio = document.querySelector('#sr-clip-audio');
   const clipClock = new Intl.DateTimeFormat('sv-SE', {
@@ -545,10 +539,10 @@ const clipButton = (() => {
   let request;
   let selection;
   let clipUrl;
+  let tailUrl;
   let zoomFrame;
   let targetViewport;
   let draggingHandle;
-  let heldZoom;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   timeline.oncontextmenu = event => event.preventDefault();
 
@@ -558,7 +552,8 @@ const clipButton = (() => {
     clipAudio.load();
     clipAudio.hidden = true;
     if (clipUrl) URL.revokeObjectURL(clipUrl);
-    clipUrl = undefined;
+    if (tailUrl) URL.revokeObjectURL(tailUrl);
+    clipUrl = tailUrl = undefined;
   }
 
   function waveformPeaks(view, frames) {
@@ -619,12 +614,6 @@ const clipButton = (() => {
   function animateZoom(now) {
     zoomFrame = undefined;
     if (!selection || !targetViewport) return;
-    const holdProgress = heldZoom
-      ? Math.max(0, Math.min(1, (now - heldZoom.since - 250) / 1000))
-      : 1;
-    if (heldZoom) {
-      targetViewport = zoomBounds(draggingHandle, heldZoom.anchor, heldZoom.direction, 10 - 6 * holdProgress);
-    }
     const {viewport} = selection;
     const elapsed = Math.min(50, Math.max(1, now - selection.zoomTime));
     selection.zoomTime = now;
@@ -633,7 +622,7 @@ const clipButton = (() => {
     selection.viewport = settled ? targetViewport :
       viewport.map((value, index) => value + (targetViewport[index] - value) * ease);
     drawViewport();
-    if (!settled || holdProgress < 1) zoomFrame = requestAnimationFrame(animateZoom);
+    if (!settled) zoomFrame = requestAnimationFrame(animateZoom);
   }
 
   function zoomBounds(index, anchor, direction, seconds) {
@@ -646,9 +635,8 @@ const clipButton = (() => {
     return [from, index < 0 ? frames : from + size];
   }
 
-  function setZoom(index, {animate = true, anchor = 0.5, direction = 0} = {}) {
-    targetViewport = zoomBounds(index, anchor, direction, 10);
-    zoomButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === index + 1)));
+  function setZoom(index, {animate = true, anchor = 0.5, direction = 0, seconds = 10} = {}) {
+    targetViewport = zoomBounds(index, anchor, direction, seconds);
     if (!animate || reducedMotion.matches) {
       cancelAnimationFrame(zoomFrame);
       zoomFrame = undefined;
@@ -660,10 +648,6 @@ const clipButton = (() => {
     }
   }
 
-  zoomButtons.forEach((button, index) => {
-    button.onclick = () => setZoom(index - 1);
-  });
-
   function moveHandle(index, frame, fromKeyboard = false) {
     const {bounds, frames, rate} = selection;
     const minimum = Math.min(frames, Math.round(rate / 2));
@@ -672,7 +656,7 @@ const clipButton = (() => {
     const next = Math.max(min, Math.min(max, Math.round(frame)));
     if (bounds[index] === next) return;
     bounds[index] = next;
-    if (clipUrl) clearPlayback();
+    if (clipUrl || tailUrl) clearPlayback();
     feedback.textContent = '';
     const [from, to] = selection.viewport;
     if (fromKeyboard && (next < from || next > to)) setZoom(index);
@@ -689,9 +673,7 @@ const clipButton = (() => {
       handle.focus({preventScroll: true});
       const [from, to] = selection.viewport;
       const anchor = (selection.bounds[index] - from) / (to - from);
-      drag = {id: event.pointerId, x: event.clientX, anchor, direction: 0, since: performance.now()};
-      if (!reducedMotion.matches) heldZoom = drag;
-      setZoom(index, {anchor});
+      drag = {id: event.pointerId, x: event.clientX, y: event.clientY, anchor, direction: 0};
     };
     handle.onpointermove = event => {
       if (drag?.id !== event.pointerId || !selection) return;
@@ -702,12 +684,17 @@ const clipButton = (() => {
       if (Math.abs(delta) >= 1) drag.direction = Math.sign(delta);
       drag.anchor = Math.max(0.08, Math.min(0.92, drag.anchor + fraction));
       moveHandle(index, selection.bounds[index] + fraction * (to - from));
-      setZoom(index, drag);
+      const lift = Math.max(0, drag.y - event.clientY - 12);
+      if (lift > 0) {
+        const seconds = Math.max(4, selection.frames / selection.rate * Math.exp(-lift / 45));
+        setZoom(index, {...drag, seconds});
+      } else {
+        setZoom(-1);
+      }
     };
     handle.onlostpointercapture = () => {
       if (!drag) return;
       drag = undefined;
-      heldZoom = undefined;
       draggingHandle = undefined;
       if (selection && dialog.open) setZoom(-1);
     };
@@ -727,24 +714,32 @@ const clipButton = (() => {
     };
   });
 
-  function selectedAudio() {
-    if (clipUrl) return clipUrl;
-    const {data, bounds} = selection;
+  function wavUrl(first, last) {
+    const {data} = selection;
     const header = data.slice(0, headerSize);
     const headerView = new DataView(header);
-    const pcm = new Uint8Array(data, headerSize + bounds[0] * 4, (bounds[1] - bounds[0]) * 4);
+    const pcm = new Uint8Array(data, headerSize + first * 4, (last - first) * 4);
     headerView.setUint32(4, headerSize - 8 + pcm.byteLength, true);
     headerView.setUint32(40, pcm.byteLength, true);
-    clipUrl = URL.createObjectURL(new Blob([header, pcm], {type: 'audio/wav'}));
+    return URL.createObjectURL(new Blob([header, pcm], {type: 'audio/wav'}));
+  }
+
+  function selectedAudio() {
+    clipUrl ??= wavUrl(...selection.bounds);
     return clipUrl;
   }
 
-  preview.onclick = () => {
-    const url = selectedAudio();
+  function playPreview(url) {
     if (clipAudio.src !== url) clipAudio.src = url;
     clipAudio.currentTime = 0;
     clipAudio.hidden = false;
     clipAudio.play().catch(() => { if (!clipAudio.hidden) feedback.textContent = 'Tryck på spela i klippets ljudspelare.'; });
+  }
+  preview.onclick = () => playPreview(selectedAudio());
+  previewEnd.onclick = () => {
+    const [first, last] = selection.bounds;
+    tailUrl ??= wavUrl(Math.max(first, last - 3 * selection.rate), last);
+    playPreview(tailUrl);
   };
   download.onclick = () => {
     const link = document.createElement('a');
@@ -772,8 +767,8 @@ const clipButton = (() => {
     request = current;
     selection = undefined;
     clearPlayback();
-    timeline.hidden = times.hidden = zoom.hidden = true;
-    preview.disabled = download.disabled = true;
+    timeline.hidden = times.hidden = gesture.hidden = true;
+    preview.disabled = previewEnd.disabled = download.disabled = true;
     length.textContent = '';
     feedback.textContent = 'Hämtar ljud från SR …';
     try {
@@ -803,8 +798,8 @@ const clipButton = (() => {
       const peaks = waveformPeaks(view, frames);
       selection = {data, origin, rate, frames, bounds: [first, last], channel, peaks, peakScale: Math.max(512, ...peaks)};
       setZoom(-1, {animate: false});
-      timeline.hidden = times.hidden = zoom.hidden = false;
-      preview.disabled = download.disabled = false;
+      timeline.hidden = times.hidden = gesture.hidden = false;
+      preview.disabled = previewEnd.disabled = download.disabled = false;
       feedback.textContent = '';
     } catch (error) {
       if (request === current && dialog.open) feedback.textContent = error.message || 'Kunde inte hämta ljudet.';
