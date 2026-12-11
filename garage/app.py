@@ -691,18 +691,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning"):
+        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning", "/flikljud"):
             policy = None
-            if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler"):
+            if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler", "/flikljud"):
                 policy = (
                     "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
-                    "worker-src blob:; media-src blob:; style-src 'unsafe-inline'; "
+                    "worker-src 'self' blob:; media-src blob:; style-src 'unsafe-inline'; "
                     "connect-src https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; "
                     "form-action 'none'; base-uri 'none'"
                 )
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
             return
-        if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js"):
+        if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js", "/tab-audio.js", "/tab-audio-worklet.js"):
             self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name(request.path[1:]).read_bytes())
             return
         if request.path not in ("/jobs", "/state", "/watch-state"):

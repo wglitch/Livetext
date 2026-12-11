@@ -119,6 +119,9 @@ small { display: block; }
 .clip-handle:focus-visible { z-index: 2; outline: 2px solid #125a9d; }
 #clip-times { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; font-variant-numeric: tabular-nums; }
 #sr-clip p { margin: .5rem 0; }
+#tab-audio { max-width: 46rem; }
+#tab-audio .privacy { border-left: .25rem solid #188044; padding-left: .75rem; }
+#tab-audio-text { box-sizing: border-box; width: 100%; min-height: 7rem; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -169,6 +172,17 @@ small { display: block; }
   <button id="local-start" type="button" disabled>Transkribera</button>
   <button id="local-cancel" type="button" hidden>Avbryt</button>
   <p id="local-progress" role="status"></p>
+</section>
+<section id="tab-audio" hidden>
+  <h2>Transkribera flikljud (test)</h2>
+  <p>Öppna ljudet i en annan flik i Chrome eller Edge på datorn. Välj fliken och slå på delning av flikens ljud. Första textblocket kan komma efter drygt 30 sekunder.</p>
+  <p class="privacy"><strong>Ljudet stannar på din enhet.</strong> Ljud och text bearbetas i den här webbläsaren. Kopiera texten innan du stänger sidan.</p>
+  <button id="tab-audio-start" type="button">Välj flik</button>
+  <button id="tab-audio-stop" type="button" disabled>Sluta dela</button>
+  <p id="tab-audio-status" role="status"></p>
+  <button id="tab-audio-copy" type="button" hidden>Kopiera all text</button>
+  <textarea id="tab-audio-text" aria-label="All transkriberad text" readonly hidden></textarea>
+  <ol id="tab-audio-blocks" aria-label="Transkriberade block"></ol>
 </section>
 <section id="comparison" hidden>
   <h2>Jämför ljudfiler (test)</h2>
@@ -508,6 +522,7 @@ const jobId = new URLSearchParams(location.search).get('job');
 const localPage = location.pathname === '/transkribera-ljudfil';
 const comparisonPage = location.pathname === '/jamfor-ljudfiler';
 const watchPage = location.pathname === '/bevakning';
+const tabAudioPage = location.pathname === '/flikljud';
 const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
@@ -863,6 +878,7 @@ async function refreshHome() {
     channel.append(regional);
     selectOption(channel, {key: 'local-file-test', label: 'Transkribera ljudfiler (lokalt)'});
     selectOption(channel, {key: 'audio-comparison', label: 'Jämför ljudfiler (test)'});
+    selectOption(channel, {key: 'tab-audio', label: 'Transkribera flikljud (test)'});
     catalogLoaded = true;
   }
   activeJobs = state.jobs.filter(job => job.ended === null);
@@ -1083,8 +1099,12 @@ async function poll() {
 }
 
 channel.onchange = () => {
-  if (channel.value === 'local-file-test' || channel.value === 'audio-comparison') {
-    const path = channel.value === 'local-file-test' ? '/transkribera-ljudfil' : '/jamfor-ljudfiler';
+  const path = {
+    'local-file-test': '/transkribera-ljudfil',
+    'audio-comparison': '/jamfor-ljudfiler',
+    'tab-audio': '/flikljud',
+  }[channel.value];
+  if (path) {
     channel.selectedIndex = 0;
     location.assign(path);
     return;
@@ -1133,15 +1153,15 @@ stop.onclick = async () => {
     stop.disabled = false;
   }
 };
-document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage;
+document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage;
 document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
 document.body.classList.toggle('local-file-page', localPage);
-document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage;
+document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage;
 document.querySelector('#layout').hidden = !jobId;
 if (localPage) initLocalTranscription();
-else if (comparisonPage || watchPage) {
+else if (comparisonPage || watchPage || tabAudioPage) {
   const script = document.createElement('script');
-  script.src = watchPage ? '/watch.js' : '/audio-comparison.js';
+  script.src = watchPage ? '/watch.js' : tabAudioPage ? '/tab-audio.js' : '/audio-comparison.js';
   document.head.append(script);
 } else {
   if (jobId) loadHls();
