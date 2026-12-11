@@ -23,9 +23,10 @@ function createLocalTranscriptionWorker() {
   const source = `
   let transcriber;
   self.onmessage = async ({ data: samples }) => {
+    const prepare = samples?.prepare === true;
     try {
-      self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
       if (!transcriber) {
+        self.postMessage({ progress: 'Hämtar och förbereder talmodellen …' });
         const { env, pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js');
         env.allowLocalModels = false;
         const wasmRoot = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/';
@@ -40,6 +41,10 @@ function createLocalTranscriptionWorker() {
           dtype: 'q8',
         });
       }
+      if (prepare) {
+        self.postMessage({ ready: true });
+        return;
+      }
       self.postMessage({ progress: 'Transkriberar ljudet …' });
       const result = await transcriber(samples, {
         language: 'swedish',
@@ -51,7 +56,10 @@ function createLocalTranscriptionWorker() {
       self.postMessage({ text: result.text.trim(), chunks: result.chunks });
     } catch (error) {
       console.error('Livetext: local transcription failed', error);
-      self.postMessage({ error: 'Modellen kunde inte transkribera filen. Kontrollera anslutningen och prova igen, gärna med en kortare fil.' });
+      const message = transcriber
+        ? 'Modellen kunde inte transkribera ljudet.'
+        : 'KB-Whisper kunde inte laddas. Kontrollera nätanslutningen och försök igen.';
+      self.postMessage({ error: message });
     }
   };
 `;
