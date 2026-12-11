@@ -76,7 +76,9 @@ function createLocalTranscriptionWorker(language = 'swedish') {
 }
 
 const localJobStorage = (() => {
-  const retention = 48 * 60 * 60 * 1000;
+  const retention = 24 * 60 * 60 * 1000;
+  const oldRetention = 48 * 60 * 60 * 1000;
+  const expiresAt = job => Math.min(job.expires, (job.savedAt ?? job.expires - oldRetention) + retention);
   let database;
 
   function open() {
@@ -110,15 +112,16 @@ const localJobStorage = (() => {
       request.onsuccess = () => {
         const job = request.result;
         if (!job) return;
-        if (job.expires <= Date.now()) {
+        if (expiresAt(job) <= Date.now()) {
           store.delete(id);
           return;
         }
         if (update) {
+          if (job.savedAt === undefined) job.savedAt = job.expires - oldRetention;
           update(job);
           store.put(job);
         }
-        done(job);
+        done({...job, expires: expiresAt(job)});
       };
     });
   }
@@ -130,8 +133,8 @@ const localJobStorage = (() => {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return done(jobs);
-        const {id, title, created, expires} = cursor.value;
-        if (expires <= Date.now()) cursor.delete();
+        const {id, title, created} = cursor.value;
+        if (expiresAt(cursor.value) <= Date.now()) cursor.delete();
         else jobs.push({id, title, created: created / 1000, ended: created / 1000, local: true});
         cursor.continue();
       };
@@ -141,7 +144,8 @@ const localJobStorage = (() => {
       job.blocks.find(block => block.start === start).bookmarked = marked;
     }),
     save: job => {
-      const saved = {...job, id: crypto.randomUUID(), expires: Date.now() + retention};
+      const savedAt = Date.now();
+      const saved = {...job, id: crypto.randomUUID(), savedAt, expires: savedAt + retention};
       return transact((store, done) => {
         store.add(saved);
         done(saved);

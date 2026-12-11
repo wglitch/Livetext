@@ -176,7 +176,13 @@ small { display: block; }
 <section id="tab-audio" hidden>
   <h2>Transkribera flikljud (test)</h2>
   <p>Öppna ljudet i en annan flik i Chrome eller Edge på datorn. Välj fliken och slå på delning av flikens ljud. Första textblocket kan komma efter drygt 30 sekunder.</p>
-  <p class="privacy"><strong>Ljudet stannar på din enhet.</strong> Ljud och text bearbetas i den här webbläsaren. Kopiera texten innan du stänger sidan.</p>
+  <p class="privacy">Flikljudet transkriberas i den här webbläsaren. Om du väljer att dela sparas ljud och text på Livetext-servern i upp till 24 timmar.</p>
+  <div><label><input id="tab-audio-share" type="checkbox"> Dela med redaktionen och spara ljud</label></div>
+  <div id="tab-audio-share-settings" hidden>
+    <label for="tab-audio-title">Namn på det delade jobbet</label>
+    <input id="tab-audio-title" maxlength="100" placeholder="Delat flikljud">
+    <a id="tab-audio-shared-link" hidden>Öppna delat jobb</a>
+  </div>
   <label for="tab-audio-language">Språk</label>
   <select id="tab-audio-language">
     <option value="swedish">Svenska</option>
@@ -240,7 +246,7 @@ small { display: block; }
     <section id="local-actions" hidden>
       <p><strong>Lokal · bara för dig</strong> · I den här webbläsaren</p>
       <button id="local-copy" type="button">Kopiera all text</button>
-      <button id="local-save" type="button">Spara här i 48 timmar</button>
+      <button id="local-save" type="button">Spara här i 24 timmar</button>
       <button id="local-delete" type="button" hidden>Radera lokalt jobb</button>
       <p id="local-retention">Sparade jobb rensas när Livetext är öppet efter att tiden gått ut.</p>
       <p id="local-feedback" role="status"></p>
@@ -614,7 +620,8 @@ const clipButton = (() => {
     handles.forEach((handle, index) => {
       const min = index === 0 ? 0 : bounds[0] + minimum;
       const max = index === 0 ? bounds[1] - minimum : frames;
-      const time = clipClock.format((origin + bounds[index] / rate) * 1000);
+      const seconds = origin + bounds[index] / rate;
+      const time = selection.shared ? localTime(seconds) + ',' + Math.floor(seconds * 10) % 10 : clipClock.format(seconds * 1000);
       handle.hidden = draggingHandle !== index && (bounds[index] < from || bounds[index] > to);
       handle.style.left = Math.max(0, Math.min(100, percentages[index])) + '%';
       handle.setAttribute('aria-valuemin', min / rate);
@@ -766,8 +773,8 @@ const clipButton = (() => {
     link.href = selectedAudio();
     const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
       .toISOString().replaceAll(':', '-').slice(0, 19);
-    const name = selection.svt ? 'SVT' : 'SR-' + selection.channel;
-    link.download = name + '-' + timestamp + 'Z.wav';
+    const name = selection.shared ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
+    link.download = name + '-' + (selection.shared ? localTime(selection.bounds[0] / selection.rate + selection.origin).replaceAll(':', '-') : timestamp + 'Z') + '.wav';
     link.click();
   };
   document.querySelector('#sr-clip-close').onclick = () => dialog.close();
@@ -792,11 +799,12 @@ const clipButton = (() => {
     preview.disabled = previewEnd.disabled = download.disabled = true;
     length.textContent = '';
     const svt = Number.isFinite(audioStart);
-    feedback.textContent = 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
+    const shared = channel === 'tab-audio';
+    feedback.textContent = shared ? 'Hämtar sparat flikljud …' : 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
     try {
       const query = new URLSearchParams({job: id, block, window: '1'});
-      const response = await fetch((svt ? '/svt-clip?' : '/sr-clip?') + query, {
-        method: 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
+      const response = await fetch((shared ? '/tab-audio-wav?' : svt ? '/svt-clip?' : '/sr-clip?') + query, {
+        method: shared ? 'GET' : 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
       });
       if (!response.ok) {
         const data = await response.json();
@@ -819,7 +827,7 @@ const clipButton = (() => {
       const first = Math.max(0, Math.min(frames - minimum, Math.round((absolute - origin) * rate)));
       const last = Math.min(frames, Math.max(first + minimum, Math.round((absolute + duration - origin) * rate)));
       const peaks = waveformPeaks(view, frames);
-      selection = {data, origin, rate, frames, bounds: [first, last], channel, svt, peaks, peakScale: Math.max(512, ...peaks)};
+      selection = {data, origin, rate, frames, bounds: [first, last], channel, svt, shared, id, peaks, peakScale: Math.max(512, ...peaks)};
       setZoom(-1, {animate: false});
       timeline.hidden = times.hidden = gesture.hidden = false;
       preview.disabled = previewEnd.disabled = download.disabled = false;
@@ -849,6 +857,23 @@ const clipButton = (() => {
   };
 })();
 
+function playSavedTab(job, start) {
+  engine?.destroy();
+  engine = undefined;
+  sourceKey = undefined;
+  usingNative = false;
+  canTrackPlayback = false;
+  requestedTime = null;
+  seekingToBlock = false;
+  restoreSound();
+  audio.src = '/tab-audio-wav?' + new URLSearchParams({job, block: start});
+  player.hidden = false;
+  playerStatus.textContent = 'Flikljud · ' + localTime(start);
+  audio.play().catch(error => {
+    if (error.name !== 'AbortError') playerStatus.textContent = 'Det sparade ljudet kunde inte spelas upp.';
+  });
+}
+
 function selectOption(list, entry) {
   const option = document.createElement('option');
   option.value = entry.key;
@@ -867,7 +892,7 @@ function updateAvailability() {
 
   const slots = document.querySelector('#slots');
   slots.textContent = activeJobs.length + ' av ' + maxActiveJobs + ' källor pågår.';
-  const primary = activeJobs.filter(job => !job.ended).at(-1);
+  const primary = activeJobs.filter(job => !job.ended && job.channel !== 'tab-audio').at(-1);
   if (primary) slots.textContent += ' Primär: ' + primary.title + '.';
 }
 
@@ -902,6 +927,7 @@ async function refreshHome() {
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
     const details = document.createElement('small');
     if (job.local) details.textContent = 'Lokal · bara för dig';
+    else if (job.channel === 'tab-audio') details.textContent = 'Delat flikljud · ' + job.status;
     else if (job.ended !== null) details.textContent = job.status;
     row.append(link, time, details);
     rows.append(row);
@@ -1027,6 +1053,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
   for (const block of state.blocks) {
     const existing = displayed.get(block.start);
     if (existing) {
+      if (state.job?.channel === 'tab-audio') existing.transcript.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
       if (version === bookmarkVersion && !existing.star.disabled) {
         showBookmark(existing, Boolean(block.bookmarked));
       }
@@ -1039,6 +1066,10 @@ function renderJobBlocks(state, version = bookmarkVersion) {
       play.type = 'button';
       play.textContent = '▶ Lyssna · ' + localTime(block.start) + '–' + localTime(Math.ceil(block.start + block.duration));
       play.onclick = () => playLocalBlock(block);
+    } else if (state.job.channel === 'tab-audio') {
+      play.type = 'button';
+      play.textContent = '▶ Lyssna · ' + localTime(block.start);
+      play.onclick = () => playSavedTab(state.job.id, block.start);
     } else if (state.episode_url) {
       const url = new URL(state.episode_url);
       url.searchParams.set('position', block.start);
@@ -1068,7 +1099,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     star.onclick = () => changeBookmark(row);
     showBookmark(row, Boolean(block.bookmarked));
     actions.append(play);
-    if (!localPage && (Number.isFinite(block.audio_start) ||
+    if (!localPage && (state.job.channel === 'tab-audio' || Number.isFinite(block.audio_start) ||
         (!state.episode_url && state.sources.length && state.job.channel !== 'testkanal'))) {
       actions.append(clipButton(state.job.id, block.start, state.job.channel,
         block.transcript, block.audio_start, block.duration));
@@ -1079,10 +1110,13 @@ function renderJobBlocks(state, version = bookmarkVersion) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
     } else {
       const text = document.createElement('p');
-      text.textContent = block.transcript || 'Inget tal identifierades i blocket.';
+      text.textContent = state.job?.channel === 'tab-audio'
+        ? block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.'
+        : block.transcript || 'Inget tal identifierades i blocket.';
+      row.transcript = text;
       row.append(text);
     }
-    if (!localPage) row.append(timing);
+    if (!localPage && state.job.channel !== 'tab-audio') row.append(timing);
     blocks.append(row);
     displayed.set(block.start, row);
     added = true;

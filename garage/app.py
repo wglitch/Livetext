@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import threading
@@ -85,7 +86,12 @@ HOST = os.environ.get("LIVETEXT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LIVETEXT_PORT", "8765"))
 BLOCK_SECONDS = 30
 SAMPLE_RATE = 16000
-RETENTION = 48 * 3600
+RETENTION = 24 * 3600
+TAB_CHANNEL = 'tab-audio'
+TAB_PART_BLOCKS = 6 * 3600 // BLOCK_SECONDS
+TAB_RATE = 48000
+TAB_LEASE_SECONDS = 120
+shared_tabs = {}
 PAGE = Path(__file__).with_name("index.html")
 lock = threading.Lock()
 MAX_ACTIVE_JOBS = 3
@@ -134,7 +140,7 @@ def recognize_block(model, samples, job_id, stop):
                     with lock:
                         primary = next(
                             (active_id for active_id, job in active_jobs.items()
-                             if not job.stop.is_set()),
+                             if not job.stop.is_set() and job.channel != TAB_CHANNEL),
                             None,
                         )
                         next_ticket = min(
@@ -266,17 +272,81 @@ def sr_clip(channel, start, duration, window_block=None):
     raise UnusableBlock("Det valda ljudet finns inte i SR:s tillgängliga spolbuffert. Prova ett nyare eller kortare klipp.")
 
 
+def end_shared_tab(db, token, message):
+    tab = shared_tabs.pop(token)
+    active_jobs.pop(tab["job"], None)
+    db.execute("UPDATE jobs SET ended = ?, status = ? WHERE id = ?", (time.time(), message, tab["job"]))
+
+
+def new_tab_job(db, title, part, created):
+    status = "Flikljud delas med redaktionen."
+    return db.execute(
+        "INSERT INTO jobs (channel, title, created, updated, status) VALUES (?, ?, ?, ?, ?)",
+        (TAB_CHANNEL, f"{title} · del {part + 1}", created, created, status),
+    ).lastrowid
+
+
+def tab_opus(pcm):
+    return subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(TAB_RATE),
+         "-ac", "1", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "68k", "-vbr", "constrained", "-f", "ogg", "pipe:1"],
+        input=pcm, capture_output=True, check=True, timeout=15,
+    ).stdout
+
+
+def tab_pcm(opus):
+    return subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "ogg", "-i", "pipe:0",
+         "-ac", "1", "-ar", str(TAB_RATE), "-f", "s16le", "pipe:1"],
+        input=opus, capture_output=True, check=True, timeout=15,
+    ).stdout
+
+
+def tab_wav(db, job_id, block, window):
+    radius = BLOCK_SECONDS if window else 0
+    rows = {
+        row[0]: row[1] for row in db.execute(
+            "SELECT start, opus FROM tab_audio WHERE job_id = ? AND captured >= ? AND start BETWEEN ? AND ?",
+            (job_id, time.time() - RETENTION, block - radius, block + radius),
+        )
+    }
+    if block not in rows:
+        raise UnusableBlock("Ljudblocket finns inte längre.")
+    before = min(rows) if window else block
+    pcm = bytearray()
+    for start, opus in sorted(rows.items()):
+        decoded = tab_pcm(opus)
+        # Match the clipping UI's stereo PCM16 format, while the archive stays mono.
+        samples = np.frombuffer(decoded, dtype="<i2").reshape(-1, 1)
+        if window:
+            left = max(0, (block - 10 - start) * TAB_RATE)
+            right = max(0, (block + BLOCK_SECONDS + 10 - start) * TAB_RATE)
+            samples = samples[left:right]
+        pcm.extend(np.repeat(samples, 2, axis=1).tobytes())
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((2, 2, TAB_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return output.getvalue(), max(block - 10, before)
+
+
 def prune(db):
     cutoff = time.time() - RETENTION
+    db.execute("DELETE FROM job_blocks WHERE (job_id, start) IN (SELECT job_id, start FROM tab_audio WHERE captured < ?)", (cutoff,))
+    db.execute("DELETE FROM tab_audio WHERE captured < ?", (cutoff,))
+    db.execute("DELETE FROM job_blocks WHERE saved_at < ?", (cutoff,))
     db.execute("DELETE FROM job_blocks WHERE job_id IN (SELECT id FROM jobs WHERE ended < ?)", (cutoff,))
     db.execute("DELETE FROM jobs WHERE ended < ?", (cutoff,))
 
 
 def maintain_database():
     while True:
-        with sqlite3.connect(DATABASE) as db:
+        with lock, sqlite3.connect(DATABASE) as db:
+            for token, tab in list(shared_tabs.items()):
+                if time.monotonic() - tab["seen"] >= TAB_LEASE_SECONDS:
+                    end_shared_tab(db, token, "Flikdelningen upphörde.")
             prune(db)
-        time.sleep(60)
+        time.sleep(30)
 
 
 def format_transcript(segments):
@@ -574,9 +644,9 @@ def transcribe_svt(job_id, job, url, full_program=False):
 def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None):
     with sqlite3.connect(DATABASE) as db:
         db.execute(
-            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered), audio_start),
+            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start, saved_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered), audio_start, time.time()),
         )
         db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
 
@@ -697,13 +767,16 @@ class Handler(BaseHTTPRequestHandler):
                 policy = (
                     "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
                     "worker-src 'self' blob:; media-src blob:; style-src 'unsafe-inline'; "
-                    "connect-src https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; "
+                    "connect-src 'self' https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; "
                     "form-action 'none'; base-uri 'none'"
                 )
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
             return
         if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js", "/tab-audio.js", "/tab-audio-worklet.js"):
             self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name(request.path[1:]).read_bytes())
+            return
+        if request.path == "/tab-audio-wav":
+            self.send_tab_audio(parse_qs(request.query))
             return
         if request.path not in ("/jobs", "/state", "/watch-state"):
             self.send_error(404)
@@ -713,7 +786,7 @@ class Handler(BaseHTTPRequestHandler):
         with lock, sqlite3.connect(DATABASE) as db:
             db.row_factory = sqlite3.Row
             if request.path == "/watch-state":
-                primary = next((job_id for job_id, job in active_jobs.items() if not job.stop.is_set()), None)
+                primary = next((job_id for job_id, job in active_jobs.items() if not job.stop.is_set() and job.channel != TAB_CHANNEL), None)
                 payload = []
                 for job_id, job in active_jobs.items():
                     if job.stop.is_set() or (job.channel == SVT_TEST and not job.is_live):
@@ -777,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         query = parse_qs(request.query)
+        if request.path.startswith("/shared-tab/"):
+            self.handle_shared_tab(request.path.removeprefix("/shared-tab/"), query)
+            return
         if request.path in ("/sr-clip", "/svt-clip"):
             self.send_live_clip(query, svt=request.path == "/svt-clip")
             return
@@ -791,8 +867,13 @@ class Handler(BaseHTTPRequestHandler):
                 requested = query.get("job", [""])[0]
                 for job_id, job in active_jobs.items():
                     if requested == str(job_id):
-                        job.stop.set()
-                        job.status = "Stoppar transkriberingen …"
+                        if job.channel == TAB_CHANNEL:
+                            token = next(token for token, tab in shared_tabs.items() if tab["job"] == job_id)
+                            with sqlite3.connect(DATABASE) as db:
+                                end_shared_tab(db, token, "Flikdelningen stoppades av redaktionen.")
+                        else:
+                            job.stop.set()
+                            job.status = "Stoppar transkriberingen …"
                         break
             self.json_response(200, {})
             return
@@ -829,6 +910,114 @@ class Handler(BaseHTTPRequestHandler):
                 ).start()
                 response, payload = 201, {"job": job_id}
         self.json_response(response, payload)
+
+    def send_tab_audio(self, query):
+        try:
+            job_id = int(query.get("job", [""])[0])
+            block = int(query.get("block", [""])[0])
+            with sqlite3.connect(DATABASE) as db:
+                wav, audio_start = tab_wav(db, job_id, block, query.get("window") == ["1"])
+        except (ValueError, UnusableBlock, OSError, subprocess.SubprocessError):
+            self.json_response(404, {"error": "Det sparade ljudet kunde inte hämtas."})
+            return
+        self.send_body(200, "audio/wav", wav, audio_start=audio_start)
+
+    def handle_shared_tab(self, action, query):
+        if action == "start":
+            title = query.get("title", [""])[0].strip()[:100] or "Delat flikljud"
+            with lock, sqlite3.connect(DATABASE) as db:
+                if len(active_jobs) >= MAX_ACTIVE_JOBS:
+                    self.json_response(409, {"error": "Tre källor kör redan."})
+                    return
+                token = secrets.token_urlsafe(24)
+                created = time.time()
+                job_id = new_tab_job(db, title, 0, created)
+                db.commit()
+                shared_tabs[token] = {"title": title, "created": created, "job": job_id,
+                                      "parts": {0: job_id}, "last": -1, "seen": time.monotonic()}
+                active_jobs[job_id] = ActiveJob(TAB_CHANNEL, status="Flikljud delas med redaktionen.", is_live=True)
+            self.json_response(201, {"job": job_id, "token": token})
+            return
+
+        token = self.headers.get("X-Livetext-Tab", "")
+        with lock:
+            tab = shared_tabs.get(token)
+            if tab is None:
+                self.json_response(409, {"error": "Det delade flikjobbet har avslutats."})
+                return
+            if action == "stop":
+                with sqlite3.connect(DATABASE) as db:
+                    end_shared_tab(db, token, "Flikdelningen avslutades.")
+                self.json_response(200, {})
+                return
+            tab["seen"] = time.monotonic()
+
+        try:
+            number = int(query.get("number", [""])[0])
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= number < 100000:
+                raise ValueError
+            part, within = divmod(number, TAB_PART_BLOCKS)
+            start = within * BLOCK_SECONDS
+            if action == "audio":
+                if length != TAB_RATE * BLOCK_SECONDS * 2:
+                    raise ValueError
+                pcm = self.rfile.read(length)
+                if len(pcm) != length:
+                    raise ValueError
+                with lock:
+                    if number > tab["last"] + 1:
+                        raise ValueError
+                    duplicate_job = tab["parts"].get(part) if number <= tab["last"] else None
+                if duplicate_job is not None:
+                    self.json_response(200, {"job": duplicate_job, "part": part})
+                    return
+                opus = tab_opus(pcm)
+            elif action == "text":
+                if not 0 <= length <= 32000:
+                    raise ValueError
+                transcript = self.rfile.read(length).decode("utf-8")
+            else:
+                self.send_error(404)
+                return
+        except (ValueError, KeyError):
+            self.json_response(400, {"error": "Ogiltigt flikljudsblock."})
+            return
+        except (OSError, subprocess.SubprocessError):
+            self.json_response(502, {"error": "Kunde inte spara flikljudet som Opus."})
+            return
+
+        with lock, sqlite3.connect(DATABASE) as db:
+            if shared_tabs.get(token) is not tab:
+                self.json_response(409, {"error": "Det delade flikjobbet har avslutats."})
+                return
+            job_id = tab["parts"].get(part)
+            if action == "audio" and number == tab["last"] + 1:
+                captured = tab["created"] + number * BLOCK_SECONDS
+                previous = tab["job"]
+                if job_id is None:
+                    job_id = new_tab_job(db, tab["title"], part, captured)
+                    db.execute("UPDATE jobs SET ended = ?, status = ? WHERE id = ?",
+                               (captured, "Fortsätter i nästa del.", previous))
+                db.execute("INSERT INTO tab_audio VALUES (?, ?, ?, ?)", (job_id, start, captured, opus))
+                db.execute("INSERT INTO job_blocks (job_id, start, duration) VALUES (?, ?, ?)",
+                           (job_id, start, BLOCK_SECONDS))
+                db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
+                db.commit()
+                if previous != job_id:
+                    active_jobs[job_id] = active_jobs.pop(previous)
+                    tab["job"] = tab["parts"][part] = job_id
+                tab["last"] = number
+            elif action == "text":
+                updated = db.execute("UPDATE job_blocks SET transcript = ? WHERE job_id = ? AND start = ?",
+                                     (transcript, job_id, start)).rowcount
+                if not updated:
+                    self.json_response(404, {"error": "Ljudblocket är inte tillgängligt."})
+                    return
+            elif job_id is None:
+                self.json_response(409, {"error": "Flikljudsblock kom i fel ordning."})
+                return
+        self.json_response(200, {"job": job_id, "part": part})
 
     def send_live_clip(self, query, svt):
         try:
@@ -916,7 +1105,15 @@ def init_database(db):
         "music_filtered INTEGER NOT NULL DEFAULT 0, bookmarked INTEGER NOT NULL DEFAULT 0, "
         "PRIMARY KEY (job_id, start))"
     )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS tab_audio (job_id INTEGER NOT NULL, start INTEGER NOT NULL, "
+        "captured REAL NOT NULL, opus BLOB NOT NULL, PRIMARY KEY (job_id, start))"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS tab_audio_captured ON tab_audio(captured)")
     block_columns = {row[1] for row in db.execute("PRAGMA table_info(job_blocks)")}
+    if "saved_at" not in block_columns:
+        db.execute("ALTER TABLE job_blocks ADD COLUMN saved_at REAL")
+        db.execute("UPDATE job_blocks SET saved_at = (SELECT updated FROM jobs WHERE id = job_blocks.job_id)")
     if "audio_start" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN audio_start REAL")
     job_columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}

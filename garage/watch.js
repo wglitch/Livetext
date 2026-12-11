@@ -92,15 +92,18 @@ function initWatch() {
     for (const block of job.blocks) {
       const existing = frame.displayed.get(block.start);
       if (existing) {
+        if (job.channel === 'tab-audio') existing.transcript.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
         if (version === bookmarkVersion && !existing.star.disabled) mark(existing, Boolean(block.bookmarked));
         continue;
       }
       const row = document.createElement('li');
       const time = document.createElement('small');
-      time.textContent = job.episode_url ? localTime(block.start) : clock.format(block.start * 1000);
+      time.textContent = job.episode_url || job.channel === 'tab-audio' ? localTime(block.start) : clock.format(block.start * 1000);
 
       const text = document.createElement('p');
       text.textContent = block.music_filtered ? 'Musik filtrerad.' : block.transcript || 'Inget tal identifierades.';
+      if (job.channel === 'tab-audio') text.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
+      row.transcript = text;
       row.append(time, text);
       const actions = document.createElement('div');
       actions.className = 'block-actions';
@@ -111,7 +114,18 @@ function initWatch() {
         button.onclick = () => listen(job, frame, block.start);
         actions.append(button);
       }
-      if (Number.isFinite(block.audio_start) || (!job.episode_url && job.sources.length)) {
+      if (job.channel === 'tab-audio') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '▶ Lyssna';
+        button.onclick = () => {
+          selectedJob = job.id;
+          displayed.clear();
+          playSavedTab(job.id, block.start);
+        };
+        actions.append(button);
+      }
+      if (job.channel === 'tab-audio' || Number.isFinite(block.audio_start) || (!job.episode_url && job.sources.length)) {
         actions.append(clipButton(job.id, block.start, job.channel, block.transcript, block.audio_start, block.duration));
       }
       const star = document.createElement('button');
