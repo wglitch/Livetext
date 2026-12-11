@@ -100,6 +100,7 @@ class ActiveJob:
     channel: str
     stop: threading.Event = field(default_factory=threading.Event)
     status: str = "Startar …"
+    is_live: bool | None = None
 
 
 class UnusableBlock(Exception):
@@ -375,6 +376,8 @@ def transcribe_svt(job_id, job, url, full_program=False):
     try:
         set_status(job, "Läser avsnittet på SVT Play …")
         media_url, duration, title, is_live = svt_media(url)
+        with lock:
+            job.is_live = is_live
         with sqlite3.connect(DATABASE) as db:
             db.execute('UPDATE jobs SET title = ? WHERE id = ?', (title, job_id))
         if stop.is_set():
@@ -557,9 +560,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler"):
+        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning"):
             policy = None
-            if request.path != "/":
+            if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler"):
                 policy = (
                     "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
                     "worker-src blob:; media-src blob:; style-src 'unsafe-inline'; "
@@ -568,17 +571,36 @@ class Handler(BaseHTTPRequestHandler):
                 )
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
             return
-        if request.path in ("/local-transcription.js", "/audio-comparison.js"):
+        if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js"):
             self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name(request.path[1:]).read_bytes())
             return
-        if request.path not in ("/jobs", "/state"):
+        if request.path not in ("/jobs", "/state", "/watch-state"):
             self.send_error(404)
             return
         cutoff = time.time() - RETENTION
         query = parse_qs(request.query)
         with lock, sqlite3.connect(DATABASE) as db:
             db.row_factory = sqlite3.Row
-            if request.path == "/jobs":
+            if request.path == "/watch-state":
+                primary = next((job_id for job_id, job in active_jobs.items() if not job.stop.is_set()), None)
+                payload = []
+                for job_id, job in active_jobs.items():
+                    if job.stop.is_set() or (job.channel == SVT_TEST and not job.is_live):
+                        continue
+                    entry = db.execute("SELECT title, episode_url FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                    if entry is None:
+                        continue
+                    blocks = db.execute(
+                        "SELECT start, transcript, delay, music_filtered, bookmarked FROM job_blocks "
+                        "WHERE job_id = ? ORDER BY start DESC LIMIT 60", (job_id,),
+                    ).fetchall()
+                    payload.append({
+                        "id": job_id, "channel": job.channel, "title": entry["title"],
+                        "episode_url": entry["episode_url"], "primary": job_id == primary,
+                        "status": job.status, "sources": CHANNELS.get(job.channel, ()),
+                        "blocks": [dict(row) for row in reversed(blocks)],
+                    })
+            elif request.path == "/jobs":
                 jobs = db.execute(
                     "SELECT * FROM jobs WHERE ended IS NULL OR ended >= ? ORDER BY id DESC", (cutoff,),
                 ).fetchall()

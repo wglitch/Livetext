@@ -86,6 +86,19 @@ small { display: block; }
   .diff-change .diff-columns > :nth-child(2) { margin-left: 1.25rem; }
   .diff-change .diff-columns > :empty { display: none; }
 }
+#watch-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; }
+.watch-frame { min-width: 0; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
+.watch-frame.primary { border-color: #188044; }
+.watch-frame h3 { margin: 0; overflow-wrap: anywhere; }
+.watch-frame header p { margin: .25rem 0; }
+.watch-feed { max-height: min(58vh, 37rem); overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
+.watch-feed p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.watch-feed li[aria-current="true"] { background: color-mix(in srgb, Canvas 85%, #188044); }
+.watch-feed li.bookmarked { border-color: #bd890e; }
+.watch-frame .watch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+#watch-player { position: sticky; bottom: 0; z-index: 1; background: Canvas; padding: 0 .75rem; }
+#watch-player:has(audio[src]), #watch-player:has(#player:not([hidden])) { border: 1px solid #aaa; border-radius: .9rem; }
+#watch-jump { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: .65rem; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -114,9 +127,17 @@ small { display: block; }
   </form>
   <section aria-labelledby="job-list-heading">
     <h2 id="job-list-heading">Transkriberingar</h2>
+    <a href="/bevakning">Öppna Bevakning</a>
     <p id="empty-jobs" hidden>Inga transkriberingar att visa.</p>
     <ol id="jobs"></ol>
   </section>
+</section>
+<section id="watch" hidden>
+  <h2>Bevakning</h2>
+  <nav id="watch-jump" aria-label="Pågående sändningar"></nav>
+  <p id="watch-status" role="status">Hämtar pågående sändningar …</p>
+  <div id="watch-panels"></div>
+  <div id="watch-player"></div>
 </section>
 <section id="local-form" hidden>
   <h2>Transkribera ljudfiler (lokalt)</h2>
@@ -444,6 +465,7 @@ forward.onclick = () => skip(15);
 const jobId = new URLSearchParams(location.search).get('job');
 const localPage = location.pathname === '/transkribera-ljudfil';
 const comparisonPage = location.pathname === '/jamfor-ljudfiler';
+const watchPage = location.pathname === '/bevakning';
 const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
@@ -745,15 +767,15 @@ stop.onclick = async () => {
     stop.disabled = false;
   }
 };
-document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage;
+document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage;
 document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
 document.body.classList.toggle('local-file-page', localPage);
-document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage;
+document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage;
 document.querySelector('#layout').hidden = !jobId;
 if (localPage) initLocalTranscription();
-else if (comparisonPage) {
+else if (comparisonPage || watchPage) {
   const script = document.createElement('script');
-  script.src = '/audio-comparison.js';
+  script.src = watchPage ? '/watch.js' : '/audio-comparison.js';
   document.head.append(script);
 } else {
   if (jobId) loadHls();
