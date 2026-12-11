@@ -19,8 +19,12 @@ async function readLocalAudio(file) {
 }
 
 
-function createLocalTranscriptionWorker() {
+function createLocalTranscriptionWorker(language = 'swedish') {
+  const model = language === 'english'
+    ? {id: 'Xenova/whisper-base', revision: '64da57285918e20ea79ea5c88eed7197933abaa8', language: 'english', name: 'Whisper'}
+    : {id: 'onnx-community/kb-whisper-base-ONNX', revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195', language: 'swedish', name: 'KB-Whisper'};
   const source = `
+  const model = ${JSON.stringify(model)};
   let transcriber;
   self.onmessage = async ({ data: samples }) => {
     const prepare = samples?.prepare === true;
@@ -35,8 +39,8 @@ function createLocalTranscriptionWorker() {
           mjs: wasmRoot + 'ort-wasm-simd-threaded.mjs',
           wasm: wasmRoot + 'ort-wasm-simd-threaded.wasm',
         };
-        transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/kb-whisper-base-ONNX', {
-          revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195',
+        transcriber = await pipeline('automatic-speech-recognition', model.id, {
+          revision: model.revision,
           device: 'wasm',
           dtype: 'q8',
         });
@@ -47,7 +51,7 @@ function createLocalTranscriptionWorker() {
       }
       self.postMessage({ progress: 'Transkriberar ljudet …' });
       const result = await transcriber(samples, {
-        language: 'swedish',
+        language: model.language,
         task: 'transcribe',
         chunk_length_s: 30,
         stride_length_s: 5,
@@ -58,7 +62,7 @@ function createLocalTranscriptionWorker() {
       console.error('Livetext: local transcription failed', error);
       const message = transcriber
         ? 'Modellen kunde inte transkribera ljudet.'
-        : 'KB-Whisper kunde inte laddas. Kontrollera nätanslutningen och försök igen.';
+        : model.name + ' kunde inte laddas. Kontrollera nätanslutningen och försök igen.';
       self.postMessage({ error: message });
     }
   };

@@ -2,6 +2,7 @@ function initTabAudio() {
   const section = document.querySelector('#tab-audio');
   const get = name => section.querySelector('#tab-audio-' + name);
   const start = get('start');
+  const language = get('language');
   const stop = get('stop');
   const status = get('status');
   const blocks = get('blocks');
@@ -26,7 +27,7 @@ function initTabAudio() {
     run.capture?.port.close();
     run.context?.close().catch(() => {});
     run.queue.length = 0;
-    start.disabled = !supported;
+    start.disabled = language.disabled = !supported;
     stop.disabled = true;
     if (message) status.textContent = message + (run.dropped ? ' Överhoppade block: ' + run.dropped + '.' : '');
   }
@@ -64,9 +65,9 @@ function initTabAudio() {
 
   start.onclick = async () => {
     if (session || !supported) return;
-    const run = {queue: [], dropped: 0};
+    const run = {queue: [], dropped: 0, language: language.value};
     session = run;
-    start.disabled = true;
+    start.disabled = language.disabled = true;
     status.textContent = 'Välj en webbläsarflik och dela dess ljud.';
     try {
       const context = run.context = new Context({sampleRate: 16000});
@@ -101,7 +102,7 @@ function initTabAudio() {
       await context.audioWorklet.addModule('/tab-audio-worklet.js');
       if (session !== run) return;
 
-      const worker = run.worker = createLocalTranscriptionWorker();
+      const worker = run.worker = createLocalTranscriptionWorker(run.language);
       const source = context.createMediaStreamSource(new MediaStream([audioTrack]));
       const capture = new AudioWorkletNode(context, 'tab-audio-blocks');
       run.capture = capture;
