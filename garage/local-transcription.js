@@ -211,6 +211,7 @@ function initLocalTranscription() {
   let runId = 0;
 
   function setBusy(busy) {
+    document.body.classList.toggle('recording', busy);
     fileInput.disabled = busy;
     transcribe.disabled = busy || !fileInput.files.length;
     cancel.hidden = !busy;

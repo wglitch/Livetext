@@ -122,6 +122,14 @@ small { display: block; }
 #tab-audio { max-width: 46rem; }
 #tab-audio .privacy { border-left: .25rem solid #188044; padding-left: .75rem; }
 #tab-audio-text { box-sizing: border-box; width: 100%; min-height: 7rem; }
+#jobs li.tab-job, .tab-file-page { background: #e7f5eb; color: #172b1d; }
+#jobs li.sr-job, .sr-file-page { background: #f0f1f2; color: #25282b; }
+.local-file-page { background: #e3f2fd; color: #17232d; }
+#jobs li.active-job, .watch-frame.active-job { border: 3px solid #ba2727; }
+body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; border: 4px solid #ba2727; pointer-events: none; }
+#tab-audio-recording { font-weight: 700; color: #9e1d1d; }
+#tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
+#tab-audio-leave::backdrop { background: #0007; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -181,7 +189,7 @@ small { display: block; }
   <div id="tab-audio-share-settings" hidden>
     <label for="tab-audio-title">Namn på det delade jobbet</label>
     <input id="tab-audio-title" maxlength="100" placeholder="Delat flikljud">
-    <a id="tab-audio-shared-link" hidden>Öppna delat jobb</a>
+    <a id="tab-audio-shared-link" target="_blank" rel="noopener" hidden>Öppna delat jobb</a>
   </div>
   <label for="tab-audio-language">Språk</label>
   <select id="tab-audio-language">
@@ -190,7 +198,17 @@ small { display: block; }
   </select>
   <button id="tab-audio-start" type="button">Välj flik</button>
   <button id="tab-audio-stop" type="button" disabled>Sluta dela</button>
+  <button id="tab-audio-mute" type="button" aria-pressed="false" hidden>Tysta källan</button>
+  <p id="tab-audio-recording" hidden></p>
+  <p id="tab-audio-mute-status" role="status"></p>
   <p id="tab-audio-status" role="status"></p>
+  <dialog id="tab-audio-leave" aria-labelledby="tab-audio-leave-title">
+    <h3 id="tab-audio-leave-title">Inspelningen pågår</h3>
+    <p>Om du går till startsidan i den här fliken avslutas inspelningen. Öppna startsidan i en ny flik för att fortsätta spela in.</p>
+    <a id="tab-audio-new-home" href="/" target="_blank" rel="noopener">Öppna startsidan i ny flik</a>
+    <button id="tab-audio-end-home" type="button">Avsluta och gå till startsidan</button>
+    <button id="tab-audio-stay" type="button">Stanna kvar</button>
+  </dialog>
   <button id="tab-audio-copy" type="button" hidden>Kopiera all text</button>
   <textarea id="tab-audio-text" aria-label="All transkriberad text" readonly hidden></textarea>
   <ol id="tab-audio-blocks" aria-label="Transkriberade block"></ol>
@@ -874,6 +892,12 @@ function playSavedTab(job, start) {
   });
 }
 
+function sourceKind(channel) {
+  if (channel === 'tab-audio') return 'tab';
+  if (['p1', 'p3', 'ekot-direkt', 'testkanal'].includes(channel) || channel?.startsWith('p4-')) return 'sr';
+  return '';
+}
+
 function selectOption(list, entry) {
   const option = document.createElement('option');
   option.value = entry.key;
@@ -920,7 +944,9 @@ async function refreshHome() {
     const row = document.createElement('li');
     const link = document.createElement('a');
     link.href = job.local ? '/transkribera-ljudfil#local=' + encodeURIComponent(job.id) : '/?job=' + job.id;
-    row.classList.toggle('local-job', Boolean(job.local));
+    const kind = job.local ? 'local' : sourceKind(job.channel);
+    if (kind) row.classList.add(kind + '-job');
+    row.classList.toggle('active-job', job.ended === null);
     link.textContent = job.local ? 'Lokal fil: ' + job.title : job.title;
     const time = document.createElement('small');
     time.textContent = clock.format(job.created * 1000) + ' · ' +
@@ -1027,6 +1053,7 @@ async function refreshJob() {
   const response = await fetch('/state?job=' + encodeURIComponent(jobId));
   if (response.status === 404) {
     status.textContent = 'Transkriberingen finns inte längre.';
+    document.body.classList.remove('recording');
     stop.hidden = true;
     blocks.replaceChildren();
     displayed.clear();
@@ -1037,6 +1064,10 @@ async function refreshJob() {
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingen.');
   const state = await response.json();
   viewChannel = state.job.channel;
+  const kind = sourceKind(viewChannel);
+  document.body.classList.toggle('tab-file-page', kind === 'tab');
+  document.body.classList.toggle('sr-file-page', kind === 'sr');
+  document.body.classList.toggle('recording', state.active);
   viewTitle = state.job.title;
   heading.textContent = viewTitle;
   stop.hidden = !state.active;
@@ -1195,6 +1226,7 @@ stop.onclick = async () => {
 document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage;
 document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
 document.body.classList.toggle('local-file-page', localPage);
+document.body.classList.toggle('tab-file-page', tabAudioPage);
 document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage;
 document.querySelector('#layout').hidden = !jobId;
 if (localPage) initLocalTranscription();

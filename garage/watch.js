@@ -19,7 +19,7 @@ function initWatch() {
 
   function createFrame(job) {
     const panel = document.createElement('article');
-    panel.className = 'watch-frame';
+    panel.className = 'watch-frame active-job';
     panel.id = 'watch-source-' + job.id;
     const header = document.createElement('header');
     const title = document.createElement('h3');

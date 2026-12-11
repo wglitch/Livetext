@@ -8,6 +8,10 @@ function initTabAudio() {
   const title = get('title');
   const sharedLink = get('shared-link');
   const stop = get('stop');
+  const mute = get('mute');
+  const muteStatus = get('mute-status');
+  const recording = get('recording');
+  const leave = get('leave');
   const status = get('status');
   const blocks = get('blocks');
   const copy = get('copy');
@@ -89,9 +93,43 @@ function initTabAudio() {
     status.textContent = message + queued + dropped + rotation;
   }
 
+  function warnBeforeLeaving(event) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  document.querySelector('#home-link').addEventListener('click', event => {
+    if (!session?.stream || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    leave.showModal();
+  });
+  get('new-home').onclick = () => leave.close();
+  get('stay').onclick = () => leave.close();
+  get('end-home').onclick = () => {
+    if (session) finish(session, undefined, true);
+    location.assign('/');
+  };
+
+  mute.onclick = () => {
+    const run = session;
+    if (!run?.monitor) return;
+    const muted = mute.getAttribute('aria-pressed') !== 'true';
+    const now = run.context.currentTime;
+    run.monitor.gain.cancelScheduledValues(now);
+    run.monitor.gain.setTargetAtTime(muted ? 0 : 1, now, 0.01);
+    mute.setAttribute('aria-pressed', String(muted));
+    muteStatus.textContent = muted ? 'Källan är tyst för dig. Inspelningen fortsätter.' : 'Källan hörs igen.';
+  };
+
   function finish(run, message, leaving = false) {
     if (session !== run) return;
     session = undefined;
+    window.removeEventListener('beforeunload', warnBeforeLeaving);
+    document.body.classList.remove('recording');
+    recording.hidden = mute.hidden = true;
+    mute.setAttribute('aria-pressed', 'false');
+    muteStatus.textContent = '';
+    if (leave.open) leave.close();
     run.stream?.getTracks().forEach(track => track.stop());
     run.worker?.terminate();
     run.capture?.port.close();
@@ -149,12 +187,12 @@ function initTabAudio() {
     start.disabled = language.disabled = share.disabled = title.disabled = true;
     status.textContent = 'Välj en webbläsarflik och dela dess ljud.';
     try {
-      const rate = run.shared ? 48000 : 16000;
+      const rate = 48000;
       const context = run.context = new Context({sampleRate: rate});
       const resumed = context.resume().then(() => true, () => false);
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {displaySurface: 'browser'},
-        audio: {suppressLocalAudioPlayback: false},
+        audio: {suppressLocalAudioPlayback: true},
         selfBrowserSurface: 'exclude',
         systemAudio: 'exclude',
         surfaceSwitching: 'exclude',
@@ -178,6 +216,10 @@ function initTabAudio() {
         track?.addEventListener('ended', () => finish(run, 'Delningen har avslutats.'), {once: true});
       }
       stop.disabled = false;
+      recording.textContent = run.shared ? 'Spelar in · delas med redaktionen' : 'Spelar in · lokalt';
+      recording.hidden = false;
+      document.body.classList.add('recording');
+      window.addEventListener('beforeunload', warnBeforeLeaving);
       if (!await resumed || context.sampleRate !== rate) throw new Error('Webbläsaren kunde inte starta lokal ljudbearbetning.');
       await context.audioWorklet.addModule('/tab-audio-worklet.js');
       if (session !== run) return;
@@ -196,6 +238,14 @@ function initTabAudio() {
       const worker = run.worker = createLocalTranscriptionWorker(run.language);
       const source = context.createMediaStreamSource(new MediaStream([audioTrack]));
       const capture = new AudioWorkletNode(context, 'tab-audio-blocks');
+      if (audioTrack.getSettings().suppressLocalAudioPlayback === true) {
+        run.monitor = context.createGain();
+        source.connect(run.monitor).connect(context.destination);
+        mute.hidden = false;
+        mute.disabled = false;
+      } else {
+        muteStatus.textContent = 'Den här webbläsaren kan inte tysta källan från Livetext.';
+      }
       run.capture = capture;
       blocks.replaceChildren();
       text.value = '';
