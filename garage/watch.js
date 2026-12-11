@@ -55,10 +55,12 @@ function initWatch() {
     feed.setAttribute('aria-labelledby', title.id);
     const rows = document.createElement('ol');
     feed.append(rows);
-    header.append(title, status, actions);
+    const bookmarkFeedback = document.createElement('p');
+    bookmarkFeedback.setAttribute('role', 'status');
+    header.append(title, status, actions, bookmarkFeedback);
     panel.append(header, feed);
     panels.append(panel);
-    const frame = {panel, title, status, feed, rows, follow, following: true, displayed: new Map()};
+    const frame = {panel, title, status, bookmarkFeedback, feed, rows, follow, following: true, displayed: new Map()};
     follow.onclick = () => latest(frame);
     feed.addEventListener('scroll', () => {
       frame.following = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 12;
@@ -77,30 +79,58 @@ function initWatch() {
     playBlock(job.channel, job.sources, start * 1000);
   }
 
-  function updateFrame(job, frame) {
+  function mark(row, marked) {
+    row.classList.toggle('bookmarked', marked);
+    row.star.textContent = marked ? '★' : '☆';
+    row.star.setAttribute('aria-pressed', String(marked));
+  }
+
+  function updateFrame(job, frame, version) {
     frame.title.textContent = job.title;
     frame.panel.classList.toggle('primary', job.primary);
     frame.status.textContent = (job.primary ? 'Primär · ' : '') + job.status;
     for (const block of job.blocks) {
       const existing = frame.displayed.get(block.start);
       if (existing) {
-        existing.classList.toggle('bookmarked', Boolean(block.bookmarked));
+        if (version === bookmarkVersion && !existing.star.disabled) mark(existing, Boolean(block.bookmarked));
         continue;
       }
       const row = document.createElement('li');
       const time = document.createElement('small');
       time.textContent = job.episode_url ? localTime(block.start) : clock.format(block.start * 1000);
-      row.classList.toggle('bookmarked', Boolean(block.bookmarked));
+
       const text = document.createElement('p');
       text.textContent = block.music_filtered ? 'Musik filtrerad.' : block.transcript || 'Inget tal identifierades.';
       row.append(time, text);
+      const actions = document.createElement('div');
+      actions.className = 'block-actions';
       if (!job.episode_url && job.sources.length) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '▶ Lyssna';
         button.onclick = () => listen(job, frame, block.start);
-        row.append(button);
+        actions.append(button, clipButton(job.id, block.start, job.channel));
       }
+      const star = document.createElement('button');
+      star.type = 'button';
+      star.className = 'star';
+      star.setAttribute('aria-label', 'Stjärnmärk blocket');
+      row.star = star;
+      mark(row, Boolean(block.bookmarked));
+      star.onclick = async () => {
+        star.disabled = true;
+        try {
+          const marked = star.getAttribute('aria-pressed') !== 'true';
+          mark(row, await setSharedBookmark(job.id, block.start, marked));
+          frame.bookmarkFeedback.textContent = '';
+        } catch (error) {
+          frame.bookmarkFeedback.textContent = error.message;
+        } finally {
+          star.disabled = false;
+        }
+      };
+      actions.append(star);
+      row.append(actions);
       frame.rows.append(row);
       frame.displayed.set(block.start, row);
       if (selectedJob === job.id) displayed.set(block.start, row);
@@ -117,6 +147,7 @@ function initWatch() {
 
   async function refresh() {
     try {
+      const version = bookmarkVersion;
       const response = await fetch('/watch-state');
       if (!response.ok) throw new Error();
       const jobs = await response.json();
@@ -138,7 +169,7 @@ function initWatch() {
       }
       for (const job of jobs) {
         if (!frames.has(job.id)) frames.set(job.id, createFrame(job));
-        updateFrame(job, frames.get(job.id));
+        updateFrame(job, frames.get(job.id), version);
       }
       const key = JSON.stringify(jobs.map(({id, title}) => [id, title]));
       if (key !== navigationKey) {

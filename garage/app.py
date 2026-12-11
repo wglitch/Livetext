@@ -1,6 +1,7 @@
 """Livetext SR prototype. SR audio is decoded and transcribed in memory."""
 import base64
 import hmac
+import io
 import itertools
 import json
 import logging
@@ -11,6 +12,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import wave
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -176,7 +178,7 @@ def timed_segments(manifest):
     return parts
 
 
-def read_block(parts, start, duration=BLOCK_SECONDS):
+def decode_sr_audio(parts, start, duration, output_args):
     end = start + duration
     selected = [(a, b, s) for a, b, s in parts if b > start and a < end]
     if not selected or selected[0][0] > start or selected[-1][1] < end:
@@ -199,13 +201,42 @@ def read_block(parts, start, duration=BLOCK_SECONDS):
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
          "-i", "pipe:0", "-ss", str(start - selected[0][0]), "-t", str(duration),
-         "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
+         "-vn", *output_args, "pipe:1"],
         input=audio, capture_output=True, check=True, timeout=20,
     )
-    samples = np.frombuffer(result.stdout, dtype="<f4")
+    return result.stdout
+
+
+def read_block(parts, start, duration=BLOCK_SECONDS):
+    data = decode_sr_audio(parts, start, duration,
+                           ["-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le"])
+    samples = np.frombuffer(data, dtype="<f4")
     if samples.size < SAMPLE_RATE * (duration - (1 if duration == BLOCK_SECONDS else 0.25)):
         raise UnusableBlock("Det avkodade ljudblocket är för kort")
     return samples
+
+
+def sr_clip(channel, start, duration):
+    rate = 48000
+    for url in CHANNELS[channel]:
+        try:
+            manifest = playlist(url)
+            if manifest.is_variant:
+                variant = max(manifest.playlists, key=lambda item: item.stream_info.bandwidth)
+                manifest = playlist(variant.absolute_uri)
+            pcm = decode_sr_audio(timed_segments(manifest), start, duration,
+                                  ["-ac", "2", "-ar", str(rate), "-f", "s16le"])
+            if len(pcm) < (duration - 0.05) * rate * 4:
+                raise UnusableBlock("Ljudet täcker inte hela klippet")
+        except (OSError, ValueError, UnusableBlock, subprocess.SubprocessError) as error:
+            logging.warning("Kunde inte hämta SR-klipp (%s): %s", channel, type(error).__name__)
+            continue
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+            wav.writeframes(pcm)
+        return output.getvalue()
+    raise UnusableBlock("Det valda ljudet finns inte i SR:s tillgängliga spolbuffert. Prova ett nyare eller kortare klipp.")
 
 
 def prune(db):
@@ -646,6 +677,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         query = parse_qs(request.query)
+        if request.path == "/sr-clip":
+            self.send_sr_clip(query)
+            return
         if request.path == "/bookmark":
             self.save_bookmark(query)
             return
@@ -695,6 +729,35 @@ class Handler(BaseHTTPRequestHandler):
                 ).start()
                 response, payload = 201, {"job": job_id}
         self.json_response(response, payload)
+
+    def send_sr_clip(self, query):
+        try:
+            job_id = int(query.get("job", [""])[0])
+            block = int(query.get("block", [""])[0])
+            start = float(query.get("start", [""])[0])
+            end = float(query.get("end", [""])[0])
+            if not (job_id > 0 and block >= 0 and block - 30 <= start < end <= block + 60
+                    and end - start >= 0.5):
+                raise ValueError
+        except ValueError:
+            self.json_response(400, {"error": "Ogiltiga klipptider."})
+            return
+        with sqlite3.connect(DATABASE) as db:
+            row = db.execute(
+                "SELECT jobs.channel FROM jobs JOIN job_blocks ON job_blocks.job_id = jobs.id "
+                "WHERE jobs.id = ? AND job_blocks.start = ? AND jobs.episode_url IS NULL "
+                "AND (jobs.ended IS NULL OR jobs.ended >= ?)",
+                (job_id, block, time.time() - RETENTION),
+            ).fetchone()
+        if row is None or row[0] not in CHANNELS or row[0] in (SVT_TEST, "testkanal"):
+            self.json_response(404, {"error": "SR-blocket finns inte längre."})
+            return
+        try:
+            wav = sr_clip(row[0], start, end - start)
+        except UnusableBlock as error:
+            self.json_response(409, {"error": str(error)})
+            return
+        self.send_body(200, "audio/wav", wav)
 
     def save_bookmark(self, query):
         try:

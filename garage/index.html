@@ -99,6 +99,14 @@ small { display: block; }
 #watch-player { position: sticky; bottom: 0; z-index: 1; background: Canvas; padding: 0 .75rem; }
 #watch-player:has(audio[src]), #watch-player:has(#player:not([hidden])) { border: 1px solid #aaa; border-radius: .9rem; }
 #watch-jump { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: .65rem; }
+#watch-panels .block-actions { justify-content: flex-start; }
+#watch-panels .star { margin-left: auto; font-size: 1.15rem; min-width: 2.75rem; min-height: 2.75rem; }
+#watch-panels .star[aria-pressed="true"] { background: #fff3c9; color: #806000; }
+#sr-clip { width: min(30rem, calc(100% - 3rem)); max-height: 85vh; box-sizing: border-box; border: 1px solid #aaa; border-radius: .9rem; }
+#sr-clip::backdrop { background: #0007; }
+#sr-clip label, #sr-clip audio { display: block; width: 100%; }
+#sr-clip input { width: 100%; margin: .4rem 0 .8rem; }
+#sr-clip p { margin: .5rem 0; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -210,6 +218,19 @@ small { display: block; }
     <ol id="blocks"></ol>
   </main>
 </div>
+<dialog id="sr-clip" aria-labelledby="sr-clip-title">
+  <h2 id="sr-clip-title">Spara ljudklipp</h2>
+  <label for="sr-clip-start">Början <output id="sr-clip-start-time" for="sr-clip-start"></output></label>
+  <input id="sr-clip-start" type="range" min="-30" max="60" step="0.5">
+  <label for="sr-clip-end">Slut <output id="sr-clip-end-time" for="sr-clip-end"></output></label>
+  <input id="sr-clip-end" type="range" min="-30" max="60" step="0.5">
+  <p id="sr-clip-length"></p>
+  <button id="sr-clip-preview" type="button">Provlyssna</button>
+  <button id="sr-clip-download" type="button">Ladda ner WAV</button>
+  <button id="sr-clip-close" type="button">Stäng</button>
+  <p id="sr-clip-status" role="status"></p>
+  <audio id="sr-clip-audio" controls hidden></audio>
+</dialog>
 <script src="/local-transcription.js"></script>
 <script>
 const status = document.querySelector('#status');
@@ -473,6 +494,118 @@ let starting = false;
 let activeJobs = [];
 let maxActiveJobs = 3;
 
+const clipButton = (() => {
+  const dialog = document.querySelector('#sr-clip');
+  const start = document.querySelector('#sr-clip-start');
+  const end = document.querySelector('#sr-clip-end');
+  const startTime = document.querySelector('#sr-clip-start-time');
+  const endTime = document.querySelector('#sr-clip-end-time');
+  const length = document.querySelector('#sr-clip-length');
+  const feedback = document.querySelector('#sr-clip-status');
+  const preview = document.querySelector('#sr-clip-preview');
+  const download = document.querySelector('#sr-clip-download');
+  const clipAudio = document.querySelector('#sr-clip-audio');
+  const clipClock = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Stockholm', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 1,
+  });
+  let selection;
+  let request;
+  let clipUrl;
+
+  function clearAudio() {
+    request?.abort();
+    request = undefined;
+    clipAudio.pause();
+    clipAudio.removeAttribute('src');
+    clipAudio.load();
+    clipAudio.hidden = true;
+    if (clipUrl) URL.revokeObjectURL(clipUrl);
+    clipUrl = undefined;
+    preview.disabled = download.disabled = false;
+  }
+
+  function update(event) {
+    if (+start.value >= +end.value) {
+      if (event?.target === start) start.value = +end.value - 0.5;
+      else end.value = +start.value + 0.5;
+    }
+    startTime.value = clipClock.format((selection.block + +start.value) * 1000);
+    endTime.value = clipClock.format((selection.block + +end.value) * 1000);
+    length.textContent = (+end.value - +start.value).toLocaleString('sv-SE') + ' sekunder';
+    feedback.textContent = '';
+    clearAudio();
+  }
+
+  async function getClip(save) {
+    if (!clipUrl) {
+      const current = new AbortController();
+      request = current;
+      preview.disabled = download.disabled = true;
+      feedback.textContent = 'Hämtar klippet från SR …';
+      try {
+        const {id, block} = selection;
+        const query = new URLSearchParams({job: id, block, start: block + +start.value, end: block + +end.value});
+        const response = await fetch('/sr-clip?' + query, {
+          method: 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
+        });
+        if (!response.ok) {
+          const data = await response.json();
+          throw new Error(data.error || 'Kunde inte hämta klippet.');
+        }
+        const blob = await response.blob();
+        if (request !== current) return;
+        clipUrl = URL.createObjectURL(blob);
+        feedback.textContent = '';
+      } catch (error) {
+        if (request === current) feedback.textContent = error.message || 'Kunde inte hämta klippet.';
+        return;
+      } finally {
+        if (request === current) {
+          request = undefined;
+          preview.disabled = download.disabled = false;
+        }
+      }
+    }
+    if (save) {
+      const link = document.createElement('a');
+      link.href = clipUrl;
+      const timestamp = new Date((selection.block + +start.value) * 1000).toISOString().replaceAll(':', '-').slice(0, 19);
+      link.download = 'SR-' + selection.channel + '-' + timestamp + 'Z.wav';
+      link.click();
+    } else {
+      audio.pause();
+      if (clipAudio.src !== clipUrl) clipAudio.src = clipUrl;
+      clipAudio.currentTime = 0;
+      clipAudio.hidden = false;
+      clipAudio.play().catch(() => { if (!clipAudio.hidden) feedback.textContent = 'Tryck på spela i klippets ljudspelare.'; });
+    }
+  }
+
+  start.oninput = end.oninput = update;
+  preview.onclick = () => getClip(false);
+  download.onclick = () => getClip(true);
+  document.querySelector('#sr-clip-close').onclick = () => dialog.close();
+  dialog.addEventListener('close', clearAudio);
+
+  return (id, block, channel) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Spara ljudklipp';
+    button.onclick = () => {
+      requestedTime = null;
+      seekingToBlock = false;
+      audio.pause();
+      restoreSound();
+      selection = {id, block, channel};
+      start.value = 0;
+      end.value = 30;
+      update();
+      dialog.showModal();
+    };
+    return button;
+  };
+})();
+
 function selectOption(list, entry) {
   const option = document.createElement('option');
   option.value = entry.key;
@@ -583,6 +716,17 @@ function jumpBookmark(direction) {
   updateBookmarkNavigation();
 }
 
+async function setSharedBookmark(id, start, marked) {
+  const query = new URLSearchParams({job: id, start, marked: marked ? '1' : '0'});
+  const response = await fetch('/bookmark?' + query, {
+    method: 'POST', headers: {'X-Livetext': '1'},
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Kunde inte spara stjärnan.');
+  bookmarkVersion++;
+  return data.bookmarked;
+}
+
 async function changeBookmark(row) {
   const marked = row.star.getAttribute('aria-pressed') !== 'true';
   row.star.disabled = true;
@@ -594,14 +738,7 @@ async function changeBookmark(row) {
       updateBookmarkNavigation();
       return;
     }
-    const query = new URLSearchParams({job: jobId, start: row.blockStart, marked: marked ? '1' : '0'});
-    const response = await fetch('/bookmark?' + query, {
-      method: 'POST', headers: {'X-Livetext': '1'},
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Kunde inte spara stjärnan.');
-    bookmarkVersion++;
-    showBookmark(row, data.bookmarked);
+    showBookmark(row, await setSharedBookmark(jobId, row.blockStart, marked));
     updateBookmarkNavigation();
   } catch (error) {
     bookmarkStatus.hidden = false;
@@ -686,7 +823,11 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     row.star = star;
     star.onclick = () => changeBookmark(row);
     showBookmark(row, Boolean(block.bookmarked));
-    actions.append(play, star);
+    actions.append(play);
+    if (!localPage && !state.episode_url && state.sources.length && state.job.channel !== 'testkanal') {
+      actions.append(clipButton(state.job.id, block.start, state.job.channel));
+    }
+    actions.append(star);
     row.append(actions);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
