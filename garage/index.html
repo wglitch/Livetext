@@ -158,7 +158,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   </form>
   <section aria-labelledby="job-list-heading">
     <h2 id="job-list-heading">Transkriberingar</h2>
-    <a href="/bevakning">Öppna Bevakning</a>
+    <a href="/bevakning">Bevakning – öppna delad vy med aktiva transkriberingar</a>
     <p id="empty-jobs" hidden>Inga transkriberingar att visa.</p>
     <ol id="jobs"></ol>
   </section>
@@ -189,7 +189,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   <div id="tab-audio-share-settings" hidden>
     <label for="tab-audio-title">Namn på det delade jobbet</label>
     <input id="tab-audio-title" maxlength="100" placeholder="Delat flikljud">
-    <a id="tab-audio-shared-link" target="_blank" rel="noopener" hidden>Öppna delat jobb</a>
+    <a id="tab-audio-shared-link" target="_blank" rel="noopener" hidden>Öppna delad transkribering</a>
   </div>
   <label for="tab-audio-language">Språk</label>
   <select id="tab-audio-language">
@@ -197,7 +197,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <option value="english">Engelska</option>
   </select>
   <button id="tab-audio-start" type="button">Välj flik</button>
-  <a id="tab-audio-local-link" target="_blank" rel="noopener" hidden>Öppna lokalt jobb</a>
+  <a id="tab-audio-local-link" target="_blank" rel="noopener" hidden>Öppna lokal transkribering</a>
   <button id="tab-audio-stop" type="button" disabled>Sluta dela</button>
   <button id="tab-audio-mute" type="button" aria-pressed="false" hidden>Tysta källan</button>
   <p id="tab-audio-recording" hidden></p>
@@ -289,8 +289,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <span>Slut <output id="sr-clip-end-time"></output></span>
   </div>
   <p id="sr-clip-length"></p>
-  <button id="sr-clip-preview" type="button">Provlyssna från början</button>
-  <button id="sr-clip-preview-end" type="button">Provlyssna slutet</button>
+  <button id="sr-clip-preview" type="button">Spela hela det markerade klippet</button>
+  <button id="sr-clip-preview-end" type="button">Spela sista 3 sekunderna</button>
   <button id="sr-clip-download" type="button">Ladda ner WAV</button>
   <button id="sr-clip-close" type="button">Stäng</button>
   <p id="sr-clip-status" role="status"></p>
@@ -588,6 +588,7 @@ const clipButton = (() => {
   let zoomFrame;
   let targetViewport;
   let draggingHandle;
+  let transcriptObserver;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   timeline.oncontextmenu = event => event.preventDefault();
 
@@ -799,6 +800,8 @@ const clipButton = (() => {
   document.querySelector('#sr-clip-close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    transcriptObserver?.disconnect();
+    transcriptObserver = undefined;
     request?.abort();
     request = undefined;
     selection = undefined;
@@ -858,7 +861,7 @@ const clipButton = (() => {
     }
   }
 
-  return (id, block, channel, text, audioStart, duration = 30) => {
+  return (id, block, channel, row, audioStart, duration = 30) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = 'Spara ljudklipp';
@@ -867,7 +870,15 @@ const clipButton = (() => {
       seekingToBlock = false;
       audio.pause();
       restoreSound();
-      transcript.textContent = text || 'Ingen transkriberad text i blocket.';
+      const updateTranscript = () => {
+        transcript.textContent = row.transcript?.textContent || 'Ingen transkriberad text i blocket.';
+      };
+      transcriptObserver?.disconnect();
+      if (row.transcript) {
+        transcriptObserver = new MutationObserver(updateTranscript);
+        transcriptObserver.observe(row.transcript, {childList: true, characterData: true, subtree: true});
+      }
+      updateTranscript();
       transcript.scrollTop = 0;
       dialog.showModal();
       loadWindow(id, block, channel, audioStart, duration);
@@ -911,7 +922,7 @@ function updateAvailability() {
   const full = activeJobs.length >= maxActiveJobs;
 
   channel.disabled = !catalogLoaded || starting;
-  start.textContent = existing ? 'Öppna' : 'Starta';
+  start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
   start.disabled = channel.disabled ||
     (!existing && full);
 
@@ -1079,13 +1090,22 @@ async function refreshJob() {
   return true;
 }
 
+function sharedBlockTranscript(block) {
+  return block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
+}
+
+function updateSharedBlockTranscript(row, block) {
+  const text = sharedBlockTranscript(block);
+  if (row.transcript.textContent !== text) row.transcript.textContent = text;
+}
+
 function renderJobBlocks(state, version = bookmarkVersion) {
   const follow = !localPage && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
   let added = false;
   for (const block of state.blocks) {
     const existing = displayed.get(block.start);
     if (existing) {
-      if (state.job?.channel === 'tab-audio') existing.transcript.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
+      if (state.job?.channel === 'tab-audio') updateSharedBlockTranscript(existing, block);
       if (version === bookmarkVersion && !existing.star.disabled) {
         showBookmark(existing, Boolean(block.bookmarked));
       }
@@ -1134,7 +1154,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     if (!localPage && (state.job.channel === 'tab-audio' || Number.isFinite(block.audio_start) ||
         (!state.episode_url && state.sources.length && state.job.channel !== 'testkanal'))) {
       actions.append(clipButton(state.job.id, block.start, state.job.channel,
-        block.transcript, block.audio_start, block.duration));
+        row, block.audio_start, block.duration));
     }
     actions.append(star);
     row.append(actions);
@@ -1143,7 +1163,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     } else {
       const text = document.createElement('p');
       text.textContent = state.job?.channel === 'tab-audio'
-        ? block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.'
+        ? sharedBlockTranscript(block)
         : block.transcript || (block.pendingTranscript ? 'Ljud sparat. Text saknas ännu.' : 'Inget tal identifierades i blocket.');
       row.transcript = text;
       row.append(text);

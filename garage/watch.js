@@ -30,7 +30,7 @@ function initWatch() {
     actions.className = 'watch-actions';
     const details = document.createElement('a');
     details.href = '/?job=' + job.id;
-    details.textContent = 'Öppna jobbet';
+    details.textContent = 'Öppna transkriberingen';
     const follow = document.createElement('button');
     follow.type = 'button';
     follow.textContent = 'Till senaste';
@@ -92,7 +92,7 @@ function initWatch() {
     for (const block of job.blocks) {
       const existing = frame.displayed.get(block.start);
       if (existing) {
-        if (job.channel === 'tab-audio') existing.transcript.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
+        if (job.channel === 'tab-audio') updateSharedBlockTranscript(existing, block);
         if (version === bookmarkVersion && !existing.star.disabled) mark(existing, Boolean(block.bookmarked));
         continue;
       }
@@ -102,7 +102,7 @@ function initWatch() {
 
       const text = document.createElement('p');
       text.textContent = block.music_filtered ? 'Musik filtrerad.' : block.transcript || 'Inget tal identifierades.';
-      if (job.channel === 'tab-audio') text.textContent = block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.';
+      if (job.channel === 'tab-audio') text.textContent = sharedBlockTranscript(block);
       row.transcript = text;
       row.append(time, text);
       const actions = document.createElement('div');
@@ -126,7 +126,7 @@ function initWatch() {
         actions.append(button);
       }
       if (job.channel === 'tab-audio' || Number.isFinite(block.audio_start) || (!job.episode_url && job.sources.length)) {
-        actions.append(clipButton(job.id, block.start, job.channel, block.transcript, block.audio_start, block.duration));
+        actions.append(clipButton(job.id, block.start, job.channel, row, block.audio_start, block.duration));
       }
       const star = document.createElement('button');
       star.type = 'button';
