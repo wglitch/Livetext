@@ -19,12 +19,13 @@ async function readLocalAudio(file) {
 }
 
 
-function createLocalTranscriptionWorker(language = 'swedish') {
+function createLocalTranscriptionWorker(language = 'swedish', sentenceTiming = false) {
   const model = language === 'english'
     ? {id: 'Xenova/whisper-base', revision: '64da57285918e20ea79ea5c88eed7197933abaa8', language: 'english', name: 'Whisper'}
     : {id: 'onnx-community/kb-whisper-base-ONNX', revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195', language: 'swedish', name: 'KB-Whisper'};
   const source = `
   const model = ${JSON.stringify(model)};
+  let wordTiming = ${Boolean(sentenceTiming)};
   let transcriber;
   self.onmessage = async ({ data: samples }) => {
     const prepare = samples?.prepare === true;
@@ -50,14 +51,24 @@ function createLocalTranscriptionWorker(language = 'swedish') {
         return;
       }
       self.postMessage({ progress: 'Transkriberar ljudet …' });
-      const result = await transcriber(samples, {
+      const options = {
         language: model.language,
         task: 'transcribe',
         chunk_length_s: 30,
         stride_length_s: 5,
-        return_timestamps: true,
-      });
-      self.postMessage({ text: result.text.trim(), chunks: result.chunks });
+      };
+      if (wordTiming) {
+        try {
+          const result = await transcriber(samples, {...options, return_timestamps: 'word'});
+          self.postMessage({text: result.text.trim(), words: result.chunks});
+          return;
+        } catch (error) {
+          console.warn('Livetext: could not read word timings', error);
+          wordTiming = false;
+        }
+      }
+      const result = await transcriber(samples, {...options, return_timestamps: true});
+      self.postMessage({text: result.text.trim(), chunks: result.chunks});
     } catch (error) {
       console.error('Livetext: local transcription failed', error);
       const message = transcriber
@@ -178,8 +189,10 @@ const localJobStorage = (() => {
       };
     }),
     get: id => access(id, undefined, true),
-    bookmark: (id, start, marked) => access(id, job => {
-      job.blocks.find(block => block.start === start).bookmarked = marked;
+    bookmark: (id, start, marked, sentence) => access(id, job => {
+      const block = job.blocks.find(block => block.start === start);
+      if (sentence === undefined) block.bookmarked = marked;
+      else block.sentences[sentence].bookmarked = marked;
     }),
     save: job => {
       const savedAt = Date.now();
@@ -204,10 +217,11 @@ const localJobStorage = (() => {
         done(true);
       };
     }),
-    tabText: (id, start, transcript) => access(id, job => {
+    tabText: (id, start, transcript, sentences) => access(id, job => {
       const block = job.blocks.find(item => item.start === start);
       if (block) {
         block.transcript = transcript;
+        block.sentences = sentences;
         block.pendingTranscript = false;
         job.text = job.blocks.map(item => item.transcript).filter(Boolean).join('\n\n');
       }
@@ -229,11 +243,13 @@ const localTime = seconds => {
   return String(Math.floor(whole / 60)).padStart(2, '0') + ':' + String(whole % 60).padStart(2, '0');
 };
 
-async function saveLocalBookmark(start, marked) {
-  if (localJob.id && !await localJobStorage.bookmark(localJob.id, start, marked)) {
+async function saveLocalBookmark(start, marked, sentence) {
+  if (localJob.id && !await localJobStorage.bookmark(localJob.id, start, marked, sentence)) {
     throw new Error('Det lokala jobbet finns inte längre.');
   }
-  localJob.blocks.find(block => block.start === start).bookmarked = marked;
+  const block = localJob.blocks.find(item => item.start === start);
+  if (sentence === undefined) block.bookmarked = marked;
+  else block.sentences[sentence].bookmarked = marked;
 }
 
 function trackLocalPlayback() {

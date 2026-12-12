@@ -394,17 +394,19 @@ def timed_sentences(segments, duration):
                 start = round(float(word.start), 3)
                 paragraph = previous_end is not None and float(word.start) - previous_end >= 0.75
             words.append(text)
-            previous_end = float(word.end) if word.end is not None else None
+            previous_end = float(word.end) if word.end is not None and math.isfinite(word.end) else None
             ending = text.rstrip('"”»’\')]}')
             terminal = ending.endswith(("!", "?")) or (
                 ending.endswith(".") and ending.casefold() not in SENTENCE_ABBREVIATIONS
                 and not re.fullmatch(r"[A-Za-zÅÄÖåäö0-9]\.", ending)
             )
             if terminal:
-                sentences.append({"text": " ".join(words), "offset": start, "paragraph": paragraph})
+                sentences.append({"text": " ".join(words), "offset": start,
+                                  "end": max(start, min(duration, previous_end)) if previous_end is not None else None, "paragraph": paragraph})
                 words = []
     if words:
-        sentences.append({"text": " ".join(words), "offset": start, "paragraph": paragraph})
+        sentences.append({"text": " ".join(words), "offset": start,
+                          "end": max(start, min(duration, previous_end)) if previous_end is not None else None, "paragraph": paragraph})
     return sentences
 
 
@@ -497,7 +499,7 @@ def svt_sample_offsets(duration):
     return [0, middle, latest]
 
 
-def svt_decode_command(media_url, start=None):
+def svt_decode_command(media_url, start=None, duration=BLOCK_SECONDS, output_args=None):
     command = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
         "-protocol_whitelist", "https,tls,tcp,crypto", "-rw_timeout", "15000000",
@@ -506,8 +508,26 @@ def svt_decode_command(media_url, start=None):
         command.extend(["-ss", str(start)])
     command.extend(["-i", media_url, "-map", "0:a:0"])
     if start is not None:
-        command.extend(["-t", str(BLOCK_SECONDS)])
-    return command + ["-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"]
+        command.extend(["-t", str(duration)])
+    return command + ["-vn", *(output_args or ["-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le"]), "pipe:1"]
+
+
+def svt_recording_clip(url, start, duration):
+    media_url, total, _, is_live, _ = svt_media(url)
+    first, last = max(0, start - 10), min(total, start + duration + 10)
+    if is_live or last <= start:
+        raise UnusableBlock("Avsnittets ljud är inte tillgängligt.")
+    rate = 48000
+    pcm = subprocess.run(svt_decode_command(media_url, first, last - first,
+                                          ["-ac", "2", "-ar", str(rate), "-f", "s16le"]),
+                         capture_output=True, check=True, timeout=60).stdout
+    if len(pcm) < (start - first + 0.1) * rate * 4:
+        raise UnusableBlock("Avsnittets ljud är för kort.")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return output.getvalue(), first
 
 
 def read_svt_sample(media_url, start):
@@ -623,8 +643,8 @@ def transcribe_svt(job_id, job, url, full_program=False):
         with lock:
             job.is_live = is_live
         with sqlite3.connect(DATABASE) as db:
-            db.execute("UPDATE jobs SET title = ?, svt_audio_format = ? WHERE id = ?",
-                       (title, hls["format_id"] if manifest is not None else None, job_id))
+            db.execute("UPDATE jobs SET title = ?, svt_audio_format = ?, svt_recording = ? WHERE id = ?",
+                       (title, hls["format_id"] if manifest is not None else None, int(not is_live), job_id))
         if stop.is_set():
             set_status(job, "Stoppad")
             return
@@ -657,12 +677,14 @@ def transcribe_svt(job_id, job, url, full_program=False):
                 if block is None or stop.is_set():
                     break
                 start, samples, audio_start = block
-                text = recognize_block(model, samples, job_id, stop)
+                result = recognize_block(model, samples, job_id, stop,
+                                         job.sentence_timing and (not is_live or audio_start is not None))
+                text, sentences = result if isinstance(result, tuple) else (result, None)
                 seconds = len(samples) / SAMPLE_RATE
                 if stop.is_set():
                     break
                 save_block(job_id, start, text, round(time.monotonic() - began, 1), round(seconds, 2),
-                           audio_start=audio_start)
+                           audio_start=audio_start, sentences=sentences)
                 completed += 1
                 decoded_until = start + seconds
         if stop.is_set():
@@ -953,7 +975,7 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 409, {"error": f"{MAX_ACTIVE_JOBS} källor kör redan."}
             else:
                 now = time.time()
-                job = ActiveJob(channel, sentence_timing=channel != SVT_TEST and query.get("sentences") == ["1"])
+                job = ActiveJob(channel, sentence_timing=query.get("sentences") == ["1"])
                 with sqlite3.connect(DATABASE) as db:
                     job_id = db.execute(
                         "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "
@@ -1034,10 +1056,23 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 <= length <= 32000:
                     raise ValueError
                 transcript = self.rfile.read(length).decode("utf-8")
+                sentences = None
+                if self.headers.get("Content-Type") == "application/json":
+                    data = json.loads(transcript)
+                    transcript = data["text"]
+                    if not isinstance(transcript, str) or not isinstance(data["sentences"], list):
+                        raise ValueError
+                    sentences = []
+                    for item in data["sentences"]:
+                        offset, end = float(item["offset"]), float(item["end"])
+                        if not (0 <= offset < end <= BLOCK_SECONDS) or not isinstance(item["text"], str):
+                            raise ValueError
+                        sentences.append({"text": item["text"], "offset": offset, "end": end,
+                                          "paragraph": bool(item.get("paragraph"))})
             else:
                 self.send_error(404)
                 return
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError, OverflowError):
             self.json_response(400, {"error": "Ogiltigt flikljudsblock."})
             return
         except (OSError, subprocess.SubprocessError):
@@ -1066,11 +1101,14 @@ class Handler(BaseHTTPRequestHandler):
                     tab["job"] = tab["parts"][part] = job_id
                 tab["last"] = number
             elif action == "text":
-                updated = db.execute("UPDATE job_blocks SET transcript = ? WHERE job_id = ? AND start = ?",
-                                     (transcript, job_id, start)).rowcount
-                if not updated:
+                row = db.execute("SELECT transcript FROM job_blocks WHERE job_id = ? AND start = ?",
+                                 (job_id, start)).fetchone()
+                if row is None:
                     self.json_response(404, {"error": "Ljudblocket är inte tillgängligt."})
                     return
+                if row[0] is None:
+                    db.execute("UPDATE job_blocks SET transcript = ?, sentences = ? WHERE job_id = ? AND start = ?",
+                               (transcript, json.dumps(sentences, ensure_ascii=False) if sentences else None, job_id, start))
             elif job_id is None:
                 self.json_response(409, {"error": "Flikljudsblock kom i fel ordning."})
                 return
@@ -1093,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         with sqlite3.connect(DATABASE) as db:
             row = db.execute(
-                "SELECT jobs.channel, jobs.episode_url, jobs.svt_audio_format, job_blocks.audio_start, job_blocks.duration "
+                "SELECT jobs.channel, jobs.episode_url, jobs.svt_audio_format, job_blocks.audio_start, job_blocks.duration, jobs.svt_recording "
                 "FROM jobs JOIN job_blocks ON job_blocks.job_id = jobs.id "
                 "WHERE jobs.id = ? AND job_blocks.start = ? "
                 "AND (jobs.ended IS NULL OR jobs.ended >= ?)",
@@ -1105,19 +1143,23 @@ class Handler(BaseHTTPRequestHandler):
         try:
             audio_start = None
             if svt:
-                _, episode_url, format_id, block_time, block_duration = row
-                if block_time is None or not format_id or not episode_url:
+                _, episode_url, format_id, block_time, block_duration, recording = row
+                if not recording and (block_time is None or not format_id or not episode_url):
                     raise UnusableBlock("Blocket saknar tidsstämpel från SVT:s liveström.")
                 try:
-                    track = svt_hls_audio(svt_info(episode_url), format_id)
-                    if not track:
-                        raise ValueError("Ljudspåret saknas")
-                    parts = timed_segments(media_playlist(track["url"]))
-                    audio_start, audio_end = clip_window(parts, block_time, block_duration)
-                    wav = clip_wav(parts, audio_start, audio_end - audio_start)
+                    if recording:
+                        wav, audio_start = svt_recording_clip(episode_url, block, block_duration)
+                    else:
+                        track = svt_hls_audio(svt_info(episode_url), format_id)
+                        if not track:
+                            raise ValueError("Ljudspåret saknas")
+                        parts = timed_segments(media_playlist(track["url"]))
+                        audio_start, audio_end = clip_window(parts, block_time, block_duration)
+                        wav = clip_wav(parts, audio_start, audio_end - audio_start)
                 except Exception as error:
                     logging.warning("Kunde inte hämta SVT-klipp: %s", type(error).__name__)
-                    raise UnusableBlock("Ljudet går inte längre att hämta ur SVT:s spolbuffert.") from error
+                    message = "Kunde inte hämta ljudet från SVT-avsnittet." if recording else "Ljudet går inte längre att hämta ur SVT:s spolbuffert."
+                    raise UnusableBlock(message) from error
             elif window:
                 wav, audio_start = sr_clip(row[0], block, BLOCK_SECONDS, window_block=block)
             else:
@@ -1200,6 +1242,8 @@ def init_database(db):
     if "audio_start" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN audio_start REAL")
     job_columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+    if "svt_recording" not in job_columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN svt_recording INTEGER NOT NULL DEFAULT 0")
     if "svt_audio_format" not in job_columns:
         db.execute("ALTER TABLE jobs ADD COLUMN svt_audio_format TEXT")
     if "bookmarked" not in block_columns:
@@ -1244,4 +1288,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -30,9 +30,10 @@ function initTabAudio() {
   share.onchange = updateSharingMode;
   updateSharingMode();
 
-  async function sharedRequest(action, {token, query = {}, body, keepalive = false} = {}) {
+  async function sharedRequest(action, {token, query = {}, body, keepalive = false, json = false} = {}) {
     const headers = {'X-Livetext': '1'};
     if (token) headers['X-Livetext-Tab'] = token;
+    if (json) headers['Content-Type'] = 'application/json';
     const response = await fetch('/shared-tab/' + action + '?' + new URLSearchParams(query), {
       method: 'POST', headers, body, keepalive,
     });
@@ -101,11 +102,12 @@ function initTabAudio() {
     }, error => finish(run, error.message || 'Kunde inte spara flikljudet.')).finally(() => run.pendingUploads--);
   }
 
-  function publishText(run, block, transcript) {
+  function publishText(run, block, transcript, sentences = []) {
     const write = block.local
-      ? block.local.then(({id, start}) => localJobStorage.tabText(id, start, transcript))
+      ? block.local.then(({id, start}) => localJobStorage.tabText(id, start, transcript, sentences))
       : block.upload?.then(() => sharedRequest('text', {
-        token: run.token, query: {number: block.number}, body: transcript,
+        token: run.token, query: {number: block.number},
+        body: JSON.stringify({text: transcript, sentences}), json: true,
       }));
     if (!write) return;
     run.textWrites.add(write);
@@ -224,6 +226,35 @@ function initTabAudio() {
     finish(run, message, leaving);
   }
 
+  function sentencesFromWords(words, duration) {
+    const sentences = [];
+    let parts = [];
+    let offset;
+    let end;
+    let paragraph;
+    for (const word of words ?? []) {
+      const [startTime, endTime] = word.timestamp ?? [];
+      const value = word.text.trim();
+      if (!value) continue;
+      if (!parts.length) {
+        if (!Number.isFinite(startTime) || startTime < 0 || startTime >= duration) return [];
+        offset = startTime;
+        paragraph = end !== undefined && startTime - end >= 0.75;
+      }
+      parts.push(value);
+      end = Number.isFinite(endTime) ? Math.min(duration, endTime) : duration;
+      const ending = value.replace(/["”»’')\]}]+$/u, '').toLowerCase();
+      if (/[!?]$/.test(ending) || (/\.$/.test(ending) &&
+          !/^(?:bl\.a|t\.ex|t\.o\.m|fr\.o\.m|dvs|etc|mr|mrs|ms|dr|prof|st|kl|ca|[a-zåäö0-9])\.$/u.test(ending))) {
+        if (!(end > offset)) return [];
+        sentences.push({text: parts.join(' '), offset, end, paragraph});
+        parts = [];
+      }
+    }
+    if (parts.length && end > offset) sentences.push({text: parts.join(' '), offset, end, paragraph});
+    return sentences;
+  }
+
   function appendBlock(block, transcript) {
     const row = document.createElement('li');
     const time = document.createElement('strong');
@@ -317,7 +348,7 @@ function initTabAudio() {
         sharedLink.hidden = true;
       }
 
-      const worker = run.worker = createLocalTranscriptionWorker(run.language);
+      const worker = run.worker = createLocalTranscriptionWorker(run.language, true);
       const source = context.createMediaStreamSource(new MediaStream([audioTrack]));
       const capture = new AudioWorkletNode(context, 'tab-audio-blocks');
       if (audioTrack.getSettings().suppressLocalAudioPlayback === true) {
@@ -372,7 +403,7 @@ function initTabAudio() {
         if (data.ready) run.ready = true;
         else if (run.block) {
           appendBlock(run.block, data.text);
-          publishText(run, run.block, data.text);
+          publishText(run, run.block, data.text, sentencesFromWords(data.words, run.block.duration));
           run.block = undefined;
         }
         processQueue(run);

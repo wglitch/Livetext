@@ -502,6 +502,7 @@ function loadHls() {
 }
 
 async function playBlock(key, urls, time) {
+  svtSentenceRequest?.abort();
   if (!window.Hls && !audio.canPlayType('application/vnd.apple.mpegurl')) await loadHls();
   player.hidden = false;
   canTrackPlayback = false;
@@ -614,14 +615,16 @@ const clipButton = (() => {
     clipUrl = tailUrl = undefined;
   }
 
-  function waveformPeaks(view, frames) {
+  function waveformPeaks(view, frames, frameSize) {
     const peaks = new Uint16Array(Math.min(1600, frames));
     for (let bin = 0; bin < peaks.length; bin++) {
       const first = Math.floor(frames * bin / peaks.length);
       const last = Math.floor(frames * (bin + 1) / peaks.length);
       for (let frame = first; frame < last; frame += 4) {
-        const offset = headerSize + frame * 4;
-        peaks[bin] = Math.max(peaks[bin], Math.abs(view.getInt16(offset, true)), Math.abs(view.getInt16(offset + 2, true)));
+        const offset = headerSize + frame * frameSize;
+        for (let channel = 0; channel < frameSize; channel += 2) {
+          peaks[bin] = Math.max(peaks[bin], Math.abs(view.getInt16(offset + channel, true)));
+        }
       }
     }
     return peaks;
@@ -653,7 +656,7 @@ const clipButton = (() => {
       const min = index === 0 ? 0 : bounds[0] + minimum;
       const max = index === 0 ? bounds[1] - minimum : frames;
       const seconds = origin + bounds[index] / rate;
-      const time = selection.shared ? localTime(seconds) + ',' + Math.floor(seconds * 10) % 10 : clipClock.format(seconds * 1000);
+      const time = selection.relative ? localTime(seconds) + ',' + Math.floor(seconds * 10) % 10 : clipClock.format(seconds * 1000);
       handle.hidden = draggingHandle !== index && (bounds[index] < from || bounds[index] > to);
       handle.style.left = Math.max(0, Math.min(100, percentages[index])) + '%';
       handle.setAttribute('aria-valuemin', min / rate);
@@ -774,10 +777,10 @@ const clipButton = (() => {
   });
 
   function wavUrl(first, last) {
-    const {data} = selection;
+    const {data, frameSize} = selection;
     const header = data.slice(0, headerSize);
     const headerView = new DataView(header);
-    const pcm = new Uint8Array(data, headerSize + first * 4, (last - first) * 4);
+    const pcm = new Uint8Array(data, headerSize + first * frameSize, (last - first) * frameSize);
     headerView.setUint32(4, headerSize - 8 + pcm.byteLength, true);
     headerView.setUint32(40, pcm.byteLength, true);
     return URL.createObjectURL(new Blob([header, pcm], {type: 'audio/wav'}));
@@ -805,8 +808,8 @@ const clipButton = (() => {
     link.href = selectedAudio();
     const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
       .toISOString().replaceAll(':', '-').slice(0, 19);
-    const name = selection.shared ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
-    link.download = name + '-' + (selection.shared ? localTime(selection.bounds[0] / selection.rate + selection.origin).replaceAll(':', '-') : timestamp + 'Z') + '.wav';
+    const name = selection.channel === 'tab-audio' ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
+    link.download = name + '-' + (selection.relative ? localTime(selection.bounds[0] / selection.rate + selection.origin).replaceAll(':', '-') : timestamp + 'Z') + '.wav';
     link.click();
   };
   document.querySelector('#sr-clip-close').onclick = () => dialog.close();
@@ -823,7 +826,7 @@ const clipButton = (() => {
     clearPlayback();
   });
 
-  async function loadWindow(id, block, channel, audioStart, duration) {
+  async function loadWindow(id, block, channel, audioStart, duration, sentence) {
     const current = new AbortController();
     request?.abort();
     request = current;
@@ -832,36 +835,61 @@ const clipButton = (() => {
     timeline.hidden = times.hidden = gesture.hidden = true;
     preview.disabled = previewEnd.disabled = download.disabled = true;
     length.textContent = '';
-    const svt = Number.isFinite(audioStart);
-    const shared = channel === 'tab-audio';
-    feedback.textContent = shared ? 'Hämtar sparat flikljud …' : 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
+    const svt = channel === 'svt-test';
+    const localTab = localPage && localJob?.tabRecording;
+    const shared = channel === 'tab-audio' && !localTab;
+    feedback.textContent = (shared || localTab) ? 'Hämtar sparat flikljud …' : 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
     try {
-      const query = new URLSearchParams({job: id, block, window: '1'});
-      const response = await fetch((shared ? '/tab-audio-wav?' : svt ? '/svt-clip?' : '/sr-clip?') + query, {
-        method: shared ? 'GET' : 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
-      });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Kunde inte hämta ljudet.');
+      let origin;
+      let data;
+      if (localTab) {
+        const recording = localJob.audio;
+        const header = await recording.slice(0, headerSize).arrayBuffer();
+        const rate = new DataView(header).getUint32(24, true);
+        origin = Math.max(0, block - 10);
+        const pcm = recording.slice(headerSize + origin * rate * 2,
+          headerSize + Math.ceil((block + duration + 10) * rate) * 2);
+        new DataView(header).setUint32(40, pcm.size, true);
+        data = await new Blob([header, pcm]).arrayBuffer();
+      } else {
+        const query = new URLSearchParams({job: id, block, window: '1'});
+        const response = await fetch((shared ? '/tab-audio-wav?' : svt ? '/svt-clip?' : '/sr-clip?') + query, {
+          method: shared ? 'GET' : 'POST', headers: {'X-Livetext': '1'}, signal: current.signal,
+        });
+        if (!response.ok) {
+          const data = await response.json();
+          throw new Error(data.error || 'Kunde inte hämta ljudet.');
+        }
+        const start = response.headers.get('X-Livetext-Audio-Start');
+        origin = start === null ? NaN : Number(start);
+        data = await response.arrayBuffer();
       }
-      const start = response.headers.get('X-Livetext-Audio-Start');
-      const origin = Number(start);
-      const data = await response.arrayBuffer();
       if (request !== current || !dialog.open) return;
       const view = new DataView(data);
-      if (start === null || !Number.isFinite(origin) || data.byteLength <= headerSize ||
-          view.getUint16(22, true) !== 2 || view.getUint16(34, true) !== 16) {
+      const frameSize = (localTab ? 1 : 2) * 2;
+      if (!Number.isFinite(origin) || data.byteLength <= headerSize ||
+          view.getUint16(22, true) * 2 !== frameSize || view.getUint16(34, true) !== 16) {
         throw new Error('Ljudformatet kunde inte läsas.');
       }
       const rate = view.getUint32(24, true);
-      const frames = Math.min(view.getUint32(40, true), data.byteLength - headerSize) / 4;
+      const frames = Math.min(view.getUint32(40, true), data.byteLength - headerSize) / frameSize;
       if (!rate || !Number.isInteger(frames) || !frames) throw new Error('Ljudformatet kunde inte läsas.');
       const minimum = Math.min(frames, Math.round(rate / 2));
-      const absolute = svt ? audioStart : block;
+      const absolute = Number.isFinite(audioStart) ? audioStart : block;
       const first = Math.max(0, Math.min(frames - minimum, Math.round((absolute - origin) * rate)));
       const last = Math.min(frames, Math.max(first + minimum, Math.round((absolute + duration - origin) * rate)));
-      const peaks = waveformPeaks(view, frames);
-      selection = {data, origin, rate, frames, bounds: [first, last], channel, svt, shared, id, peaks, peakScale: Math.max(512, ...peaks)};
+      let bounds = [first, last];
+      if (Number.isFinite(sentence?.offset) && Number.isFinite(sentence.end) && sentence.end > sentence.offset) {
+        const startFrame = Math.max(0, Math.round((absolute + sentence.offset - origin) * rate));
+        const endFrame = Math.min(frames, Math.round((absolute + sentence.end - origin) * rate));
+        if (endFrame > startFrame) {
+          const left = Math.min(startFrame, frames - minimum);
+          bounds = [left, Math.max(left + minimum, endFrame)];
+        }
+      }
+      const relative = localTab || shared || (svt && !Number.isFinite(audioStart));
+      const peaks = waveformPeaks(view, frames, frameSize);
+      selection = {data, origin, rate, frames, frameSize, bounds, channel, svt, relative, id, peaks, peakScale: Math.max(512, ...peaks)};
       setZoom(-1, {animate: false});
       timeline.hidden = times.hidden = gesture.hidden = false;
       preview.disabled = previewEnd.disabled = download.disabled = false;
@@ -882,8 +910,21 @@ const clipButton = (() => {
       seekingToBlock = false;
       audio.pause();
       restoreSound();
+      const marked = row.sentences?.filter(span => span.getAttribute('aria-pressed') === 'true') ?? [];
+      const selected = marked.includes(row.selectedSentence) ? row.selectedSentence : marked.length === 1 ? marked[0] : undefined;
       const updateTranscript = () => {
         transcript.textContent = row.transcript?.textContent || 'Ingen transkriberad text i blocket.';
+        if (!selected) return;
+        const copy = row.transcript.cloneNode(true);
+        const sentences = copy.querySelectorAll('.sentence');
+        for (const [index, span] of sentences.entries()) {
+          span.removeAttribute('tabindex');
+          span.removeAttribute('role');
+          span.removeAttribute('aria-pressed');
+          if (row.sentences[index] === selected) span.replaceWith(Object.assign(document.createElement('mark'), {textContent: span.textContent}));
+          else span.replaceWith(span.textContent);
+        }
+        transcript.replaceChildren(...copy.childNodes);
       };
       transcriptObserver?.disconnect();
       if (row.transcript) {
@@ -893,13 +934,46 @@ const clipButton = (() => {
       updateTranscript();
       transcript.scrollTop = 0;
       dialog.showModal();
-      loadWindow(id, block, channel, audioStart, duration);
+      loadWindow(id, block, channel, audioStart, duration, selected?.audioBounds);
     };
     return button;
   };
 })();
 
-function playSavedTab(job, start) {
+let svtSentenceRequest;
+let svtSentenceUrl;
+
+async function playSvtSentence(job, block, offset) {
+  svtSentenceRequest?.abort();
+  const request = new AbortController();
+  svtSentenceRequest = request;
+  player.hidden = false;
+  playerStatus.textContent = 'Hämtar ljud från SVT …';
+  try {
+    const query = new URLSearchParams({job, block: block.start, window: '1'});
+    const response = await fetch('/svt-clip?' + query, {
+      method: 'POST', headers: {'X-Livetext': '1'}, signal: request.signal,
+    });
+    if (!response.ok) throw new Error((await response.json()).error || 'Kunde inte hämta ljudet.');
+    const origin = Number(response.headers.get('X-Livetext-Audio-Start'));
+    const recording = await response.blob();
+    if (request.signal.aborted) return;
+    if (svtSentenceUrl) URL.revokeObjectURL(svtSentenceUrl);
+    svtSentenceUrl = URL.createObjectURL(recording);
+    const start = Math.max(0, (block.audio_start ?? block.start) + offset - origin);
+    playSavedAudio(svtSentenceUrl + '#t=' + start, 'SVT · Lyssna från meningen');
+  } catch (error) {
+    if (!request.signal.aborted) playerStatus.textContent = error.message;
+  }
+}
+
+function playSavedTab(job, start, offset = 0) {
+  svtSentenceRequest?.abort();
+  const url = '/tab-audio-wav?' + new URLSearchParams({job, block: start});
+  playSavedAudio(url + (offset ? '#t=' + offset : ''), 'Flikljud · ' + localTime(start + offset));
+}
+
+function playSavedAudio(url, label) {
   engine?.destroy();
   engine = undefined;
   sourceKey = undefined;
@@ -908,9 +982,9 @@ function playSavedTab(job, start) {
   requestedTime = null;
   seekingToBlock = false;
   restoreSound();
-  audio.src = '/tab-audio-wav?' + new URLSearchParams({job, block: start});
+  audio.src = url;
   player.hidden = false;
-  playerStatus.textContent = 'Flikljud · ' + localTime(start);
+  playerStatus.textContent = label;
   audio.play().catch(error => {
     if (error.name !== 'AbortError') playerStatus.textContent = 'Det sparade ljudet kunde inte spelas upp.';
   });
@@ -934,7 +1008,7 @@ function updateAvailability() {
   const full = activeJobs.length >= maxActiveJobs;
 
   channel.disabled = !catalogLoaded || starting;
-  sentenceOption.hidden = sourceKind(channel.value) !== 'sr' || Boolean(existing);
+  sentenceOption.hidden = (sourceKind(channel.value) !== 'sr' && channel.value !== 'svt-test') || Boolean(existing);
   sentenceTiming.disabled = starting;
   start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
   start.disabled = channel.disabled ||
@@ -1122,7 +1196,8 @@ function markSentence(span, marked) {
 }
 
 function renderTimedSentences(row, block, sentences, state) {
-  const text = document.createElement('div');
+  const text = row.transcript ?? document.createElement('div');
+  text.replaceChildren();
   row.sentences = [];
   let paragraph;
   for (const [index, sentence] of sentences.entries()) {
@@ -1139,9 +1214,17 @@ function renderTimedSentences(row, block, sentences, state) {
     span.setAttribute('role', 'button');
     span.textContent = sentence.text;
     span.blockStart = block.start + sentence.offset;
+    span.audioBounds = sentence;
+    span.addEventListener('click', () => span.focus({preventScroll: true}));
     span.addEventListener('focus', () => {
-      sentencePlay.hidden = false;
-      sentencePlay.onclick = () => playBlock(state.job.channel, state.sources, span.blockStart * 1000);
+      sentencePlay.disabled = false;
+      row.selectedSentence = span;
+      sentencePlay.onclick = () => {
+        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - sentence.offset});
+        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, sentence.offset);
+        if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, sentence.offset);
+        return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
+      };
     });
 
     async function toggle() {
@@ -1153,7 +1236,8 @@ function renderTimedSentences(row, block, sentences, state) {
       if (selection?.anchorNode && span.contains(selection.anchorNode)) selection.removeAllRanges();
       try {
         const marked = span.getAttribute('aria-pressed') !== 'true';
-        markSentence(span, await setSharedBookmark(state.job.id, block.start, marked, index));
+        if (localPage) await saveLocalBookmark(block.start, marked, index);
+        markSentence(span, localPage ? marked : await setSharedBookmark(state.job.id, block.start, marked, index));
         updateBookmarkNavigation();
       } catch (error) {
         bookmarkStatus.hidden = false;
@@ -1201,19 +1285,25 @@ function renderTimedSentences(row, block, sentences, state) {
     row.sentences.push(span);
     paragraph.append(span);
   }
+  if (!row.transcript) row.append(text);
   row.transcript = text;
-  row.append(text);
-  sentenceHelp.hidden = false;
+  if (sentenceHelp.hidden) {
+    sentenceHelp.hidden = sentencePlay.hidden = false;
+    sentencePlay.disabled = true;
+  }
 }
 
 function renderJobBlocks(state, version = bookmarkVersion) {
   const follow = !localPage && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
   let added = false;
   for (const block of state.blocks) {
-    const sentences = block.sentences ? JSON.parse(block.sentences) : [];
+    const sentences = Array.isArray(block.sentences) ? block.sentences : block.sentences ? JSON.parse(block.sentences) : [];
     const existing = displayed.get(block.start);
     if (existing) {
-      if (state.job?.channel === 'tab-audio') updateSharedBlockTranscript(existing, block);
+      if (state.job?.channel === 'tab-audio' && !existing.sentences) {
+        if (sentences.length) renderTimedSentences(existing, block, sentences, state);
+        else updateSharedBlockTranscript(existing, block);
+      }
       if (version === bookmarkVersion && !existing.star.disabled) {
         showBookmark(existing, Boolean(block.bookmarked));
       }
@@ -1262,10 +1352,12 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     star.onclick = () => changeBookmark(row);
     showBookmark(row, Boolean(block.bookmarked));
     actions.append(play);
-    if (!localPage && (state.job.channel === 'tab-audio' || Number.isFinite(block.audio_start) ||
+    if (!localPage && (state.job.channel === 'tab-audio' || Number.isFinite(block.audio_start) || state.job.svt_recording ||
         (!state.episode_url && state.sources.length && state.job.channel !== 'testkanal'))) {
       actions.append(clipButton(state.job.id, block.start, state.job.channel,
         row, block.audio_start, block.duration));
+    } else if (localPage && localJob?.tabRecording) {
+      actions.append(clipButton(localJob.id, block.start, 'tab-audio', row, undefined, block.duration));
     }
     actions.append(star);
     row.append(actions);
@@ -1274,7 +1366,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     } else if (sentences.length) {
       renderTimedSentences(row, block, sentences, state);
     } else {
-      const text = document.createElement('p');
+      const text = document.createElement(state.job?.channel === 'tab-audio' ? 'div' : 'p');
       text.textContent = state.job?.channel === 'tab-audio'
         ? sharedBlockTranscript(block)
         : block.transcript || (block.pendingTranscript ? 'Ljud sparat. Text saknas ännu.' : 'Inget tal identifierades i blocket.');
