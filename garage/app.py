@@ -390,10 +390,11 @@ def timed_sentences(segments, duration):
             if not words:
                 if word.start is None or not math.isfinite(word.start) or not 0 <= word.start < duration:
                     return []
-                start = round(word.start, 3)
-                paragraph = previous_end is not None and word.start - previous_end >= 0.75
+                # Normalize model scalars before persisting timestamps and flags as JSON.
+                start = round(float(word.start), 3)
+                paragraph = previous_end is not None and float(word.start) - previous_end >= 0.75
             words.append(text)
-            previous_end = word.end
+            previous_end = float(word.end) if word.end is not None else None
             ending = text.rstrip('"”»’\')]}')
             terminal = ending.endswith(("!", "?")) or (
                 ending.endswith(".") and ending.casefold() not in SENTENCE_ABBREVIATIONS
@@ -408,14 +409,22 @@ def timed_sentences(segments, duration):
 
 
 def recognize(model, samples, sentence_timing=False):
-    segments, _ = model.transcribe(
-        samples, language="sv", beam_size=1, vad_filter=True,
-        condition_on_previous_text=False, word_timestamps=sentence_timing,
-    )
-    if not sentence_timing:
-        return format_transcript(segments)
-    segments = list(segments)
-    return format_transcript(segments), timed_sentences(segments, len(samples) / SAMPLE_RATE)
+    options = dict(language="sv", beam_size=1, vad_filter=True, condition_on_previous_text=False)
+    if sentence_timing:
+        try:
+            segments, _ = model.transcribe(samples, word_timestamps=True, **options)
+            segments = list(segments)
+        except Exception:
+            logging.exception("Ordtidsstämplarna misslyckades. Försöker transkribera blocket utan dem.")
+        else:
+            transcript = format_transcript(segments)
+            try:
+                return transcript, timed_sentences(segments, len(samples) / SAMPLE_RATE)
+            except Exception:
+                logging.exception("Kunde inte skapa meningstider. Sparar blockets transkribering.")
+                return transcript, []
+    segments, _ = model.transcribe(samples, word_timestamps=False, **options)
+    return format_transcript(segments)
 
 
 def normalize_svt_url(value):
@@ -706,6 +715,7 @@ def transcribe_radio(job_id, job):
     media_url = sources[0]
     start = None
     while not stop.is_set():
+        stage = "ljudhämtningen"
         try:
             manifest = playlist(media_url)
             if manifest.is_variant:
@@ -727,13 +737,16 @@ def transcribe_radio(job_id, job):
             began = time.monotonic()
             set_status(job, f"Transkriberar {label} …")
             samples = read_block(parts, start)
+            stage = "musikfiltret"
             music_filtered = music_filter.is_music_only(samples)
+            stage = "talmodellen"
             result = "" if music_filtered else recognize_block(model, samples, job_id, stop, job.sentence_timing)
             if stop.is_set():
                 break
             transcript, sentences = result if isinstance(result, tuple) else (result, None)
             elapsed = round(time.monotonic() - began, 1)
             delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
+            stage = "sparandet"
             save_block(job_id, start, transcript, elapsed, delay=delay, music_filtered=music_filtered,
                        sentences=sentences)
             set_status(job, f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
@@ -744,10 +757,11 @@ def transcribe_radio(job_id, job):
             start += BLOCK_SECONDS
             stop.wait(2)
         except Exception:
-            logging.exception("%s-blocket kunde inte behandlas", label)
-            set_status(job, "Tillfälligt fel. Försöker igen …")
-            source_index = (source_index + 1) % len(sources)
-            media_url = sources[source_index]
+            logging.exception("%s: fel i %s för block %s", label, stage, start)
+            set_status(job, f"Tillfälligt fel i {stage}. Försöker igen …")
+            if stage == "ljudhämtningen":
+                source_index = (source_index + 1) % len(sources)
+                media_url = sources[source_index]
             stop.wait(5)
     set_status(job, "Stoppad")
 
