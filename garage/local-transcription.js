@@ -181,12 +181,12 @@ const localJobStorage = (() => {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return done(jobs);
-        const {id, title, created} = cursor.value;
+        const {id, title, created, tabRecording} = cursor.value;
         if (expiresAt(cursor.value) <= Date.now()) {
           cursor.delete();
           audio.delete(tabRange(id));
         }
-        else jobs.push({id, title, created: created / 1000, ended: created / 1000, local: true});
+        else jobs.push({id, title, created: created / 1000, ended: created / 1000, local: true, tabRecording});
         cursor.continue();
       };
     }),
@@ -331,6 +331,7 @@ function initLocalTranscription() {
 
   function showJob(job) {
     localJob = job;
+    document.querySelector('#local-privacy-label').textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
     save.hidden = false;
     remove.hidden = true;
     feedback.textContent = '';

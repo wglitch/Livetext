@@ -53,7 +53,9 @@ small { display: block; }
 #home { max-width: 46rem; }
 #new-job, #jobs li { border: 1px solid #aaa; border-radius: .9rem; padding: 1rem; }
 #jobs { display: grid; gap: .6rem; }
+#jobs li { position: relative; }
 #jobs li a { font-weight: 650; }
+#jobs li a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 #jobs li small { margin-top: .2rem; }
 #svt-controls { margin-top: .65rem; }
 #svt-url { margin-bottom: .45rem; }
@@ -105,16 +107,12 @@ small { display: block; }
 #sr-clip { width: min(30rem, calc(100% - 3rem)); max-height: 85vh; box-sizing: border-box; border: 1px solid #aaa; border-radius: .9rem; }
 #sr-clip::backdrop { background: #0007; }
 #sr-clip audio { display: block; width: 100%; }
-#clip-timeline { position: relative; margin: .6rem 1.4rem .8rem; height: 5rem; background: #e9ecea; color: #23322a; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#clip-timeline { position: relative; margin: .6rem 28px .8rem; height: 5rem; background: #e9ecea; color: #23322a; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #clip-timeline canvas, #clip-selection { position: absolute; inset: 0; width: 100%; height: 100%; }
 #clip-selection { width: auto; right: 100%; background: #ffd44f55; border-block: 2px solid #9a6c00; }
-.clip-handle { position: absolute; top: 0; z-index: 1; width: 44px; height: 100%; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none; cursor: ew-resize; }
-.clip-handle::before { content: ''; position: absolute; top: 0; width: 2px; height: 100%; background: #956700; pointer-events: none; }
-.clip-handle::after { content: ''; position: absolute; top: 0; width: 15px; height: 100%; box-sizing: border-box; border: 3px solid #956700; background: #ffce42; }
-#sr-clip-start::before { right: 50%; }
-#sr-clip-end::before { left: 50%; }
-#sr-clip-start::after { right: 50%; border-right: 0; border-radius: .35rem 0 0 .35rem; }
-#sr-clip-end::after { left: 50%; border-left: 0; border-radius: 0 .35rem .35rem 0; }
+.clip-handle { position: absolute; top: 0; z-index: 1; width: 28px; height: 100%; padding: 0; border: 0; background: #ffce42; color: #242014; font: bold 2rem/1 system-ui; touch-action: none; cursor: ew-resize; }
+#sr-clip-start { transform: translateX(-100%); border-radius: .4rem 0 0 .4rem; }
+#sr-clip-end { border-radius: 0 .4rem .4rem 0; }
 #clip-transcript { max-height: 22vh; overflow: auto; border: 1px solid #bbb; border-radius: .45rem; padding: .5rem; white-space: pre-wrap; }
 .clip-handle:focus-visible { z-index: 2; outline: 2px solid #125a9d; }
 #clip-times { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; font-variant-numeric: tabular-nums; }
@@ -130,6 +128,10 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #tab-audio-recording { font-weight: 700; color: #9e1d1d; }
 #tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
 #tab-audio-leave::backdrop { background: #0007; }
+.sentence-line { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.sentence-line.with-playback { grid-template-columns: 2rem minmax(0, 1fr); gap: .35rem; }
+.sentence-line.with-playback .sentence { grid-column: 2; grid-row: 1; justify-self: start; }
+#blocks .sentence-listen { grid-column: 1; grid-row: 1; padding: 0; min-height: 2rem; background: Canvas; }
 .sentence { cursor: pointer; touch-action: manipulation; border-radius: .2rem; }
 .sentence[aria-pressed="true"] { color: #242014; background: #ffe189; }
 .sentence:focus-visible { outline: 2px solid #806000; outline-offset: 2px; }
@@ -162,13 +164,13 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   </form>
   <section aria-labelledby="job-list-heading">
     <h2 id="job-list-heading">Transkriberingar</h2>
-    <a href="/bevakning">Bevakning – öppna delad vy med aktiva transkriberingar</a>
+    <a href="/bevakning">Visa alla aktiva transkriberingar</a>
     <p id="empty-jobs" hidden>Inga transkriberingar att visa.</p>
     <ol id="jobs"></ol>
   </section>
 </section>
 <section id="watch" hidden>
-  <h2>Bevakning</h2>
+  <h2>Aktiva transkriberingar</h2>
   <nav id="watch-jump" aria-label="Pågående sändningar"></nav>
   <p id="watch-status" role="status">Hämtar pågående sändningar …</p>
   <div id="watch-panels"></div>
@@ -257,7 +259,6 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
       <button id="next-star" type="button" disabled>↓ Nästa stjärna</button>
     </div>
     <p id="sentence-help" hidden>Dubbeltryck eller dubbelklicka på en mening för att stjärnmärka den.</p>
-    <button id="sentence-play" type="button" hidden>Lyssna från vald mening</button>
     <p id="bookmark-status" role="status" hidden></p>
     <div id="player" aria-label="Ljudspelare" hidden>
       <audio id="audio" controls preload="none"></audio>
@@ -271,7 +272,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   <main>
     <h2 id="heading">Transkribering</h2>
     <section id="local-actions" hidden>
-      <p><strong>Lokal · bara för dig</strong> · I den här webbläsaren</p>
+      <p><strong id="local-privacy-label">Lokal · bara för dig</strong> · I den här webbläsaren</p>
       <button id="local-copy" type="button">Kopiera all text</button>
       <button id="local-save" type="button">Spara här i 24 timmar</button>
       <button id="local-delete" type="button" hidden>Radera lokalt jobb</button>
@@ -283,21 +284,21 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   </main>
 </div>
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
-  <h2 id="sr-clip-title">Spara ljudklipp</h2>
+  <h2 id="sr-clip-title">Klipp ljud</h2>
   <div id="clip-transcript" role="region" aria-label="Blockets transkribering" tabindex="0"></div>
   <p id="clip-gesture" hidden>Dra i sidled för att markera ljudklippet. Dra neråt för att zooma.</p>
   <div id="clip-timeline" hidden>
     <canvas width="480" height="120" aria-hidden="true"></canvas>
     <div id="clip-selection" aria-hidden="true"></div>
-    <button id="sr-clip-start" class="clip-handle" type="button" role="slider" aria-label="Klippets början"></button>
-    <button id="sr-clip-end" class="clip-handle" type="button" role="slider" aria-label="Klippets slut"></button>
+    <button id="sr-clip-start" class="clip-handle" type="button" role="slider" aria-label="Klippets början"><span aria-hidden="true">‹</span></button>
+    <button id="sr-clip-end" class="clip-handle" type="button" role="slider" aria-label="Klippets slut"><span aria-hidden="true">›</span></button>
   </div>
   <div id="clip-times" hidden>
     <span>Början <output id="sr-clip-start-time"></output></span>
     <span>Slut <output id="sr-clip-end-time"></output></span>
   </div>
   <p id="sr-clip-length"></p>
-  <button id="sr-clip-preview" type="button">Spela hela det markerade klippet</button>
+  <button id="sr-clip-preview" type="button">Spela från markeringens början</button>
   <button id="sr-clip-preview-end" type="button">Spela sista 3 sekunderna</button>
   <button id="sr-clip-download" type="button">Ladda ner WAV</button>
   <button id="sr-clip-close" type="button">Stäng</button>
@@ -321,7 +322,6 @@ const previousStar = document.querySelector('#previous-star');
 const nextStar = document.querySelector('#next-star');
 const bookmarkStatus = document.querySelector('#bookmark-status');
 const sentenceHelp = document.querySelector('#sentence-help');
-const sentencePlay = document.querySelector('#sentence-play');
 const markedRows = new Set();
 let lastJump;
 let bookmarkVersion = 0;
@@ -904,7 +904,7 @@ const clipButton = (() => {
   return (id, block, channel, row, audioStart, duration = 30) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = 'Spara ljudklipp';
+    button.textContent = 'Klipp ljud';
     button.onclick = () => {
       requestedTime = null;
       seekingToBlock = false;
@@ -913,17 +913,22 @@ const clipButton = (() => {
       const marked = row.sentences?.filter(span => span.getAttribute('aria-pressed') === 'true') ?? [];
       const selected = marked.includes(row.selectedSentence) ? row.selectedSentence : marked.length === 1 ? marked[0] : undefined;
       const updateTranscript = () => {
-        transcript.textContent = row.transcript?.textContent || 'Ingen transkriberad text i blocket.';
-        if (!selected) return;
-        const copy = row.transcript.cloneNode(true);
-        const sentences = copy.querySelectorAll('.sentence');
-        for (const [index, span] of sentences.entries()) {
-          span.removeAttribute('tabindex');
-          span.removeAttribute('role');
-          span.removeAttribute('aria-pressed');
-          if (row.sentences[index] === selected) span.replaceWith(Object.assign(document.createElement('mark'), {textContent: span.textContent}));
-          else span.replaceWith(span.textContent);
+        if (!row.transcript) {
+          transcript.textContent = 'Ingen transkriberad text i blocket.';
+          return;
         }
+        const copy = row.transcript.cloneNode(true);
+        copy.querySelectorAll('.sentence-listen').forEach(button => button.remove());
+        for (const [index, span] of copy.querySelectorAll('.sentence').entries()) {
+          if (row.sentences[index] === selected) {
+            const mark = document.createElement('mark');
+            mark.textContent = span.textContent;
+            span.parentElement.replaceWith(mark);
+          } else {
+            span.parentElement.replaceWith(span.textContent);
+          }
+        }
+        if (!copy.textContent.trim()) copy.textContent = 'Ingen transkriberad text i blocket.';
         transcript.replaceChildren(...copy.childNodes);
       };
       transcriptObserver?.disconnect();
@@ -1013,7 +1018,7 @@ function updateAvailability() {
     (!existing && full);
 
   const slots = document.querySelector('#slots');
-  slots.textContent = activeJobs.length + ' av ' + maxActiveJobs + ' källor pågår.';
+  slots.textContent = activeJobs.length + ' av ' + maxActiveJobs + ' möjliga transkriberingar pågår.';
   const primary = activeJobs.filter(job => !job.ended && job.channel !== 'tab-audio').at(-1);
   if (primary) slots.textContent += ' Primär: ' + primary.title + '.';
 }
@@ -1050,7 +1055,7 @@ async function refreshHome() {
     time.textContent = clock.format(job.created * 1000) + ' · ' +
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
     const details = document.createElement('small');
-    if (job.local) details.textContent = 'Lokal · bara för dig';
+    if (job.local) details.textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
     else if (job.channel === 'tab-audio') details.textContent = 'Delat flikljud · ' + job.status;
     else if (job.ended !== null) details.textContent = job.status;
     row.append(link, time, details);
@@ -1157,7 +1162,7 @@ async function refreshJob() {
     blocks.replaceChildren();
     displayed.clear();
     markedRows.clear();
-    sentenceHelp.hidden = sentencePlay.hidden = true;
+    sentenceHelp.hidden = true;
     updateBookmarkNavigation();
     return false;
   }
@@ -1189,11 +1194,12 @@ function updateSharedBlockTranscript(row, block) {
 
 function markSentence(span, marked) {
   span.setAttribute('aria-pressed', String(marked));
+  if (span.listenButton) span.listenButton.hidden = !marked;
   if (marked) markedRows.add(span);
   else markedRows.delete(span);
 }
 
-function renderSentenceControls(row, start, sentences, {save, select, update, feedback}) {
+function renderSentenceControls(row, start, sentences, {save, play, update, feedback}) {
   const text = row.transcript ?? document.createElement('div');
   text.replaceChildren();
   row.sentences = [];
@@ -1216,7 +1222,6 @@ function renderSentenceControls(row, start, sentences, {save, select, update, fe
     span.addEventListener('click', () => span.focus({preventScroll: true}));
     span.addEventListener('focus', () => {
       row.selectedSentence = span;
-      select?.(span, sentence);
     });
 
     async function toggle() {
@@ -1273,8 +1278,28 @@ function renderSentenceControls(row, start, sentences, {save, select, update, fe
       }
     };
     span.setAttribute('aria-pressed', String(Boolean(sentence.bookmarked)));
+    const line = document.createElement('span');
+    line.className = 'sentence-line';
+    if (play) {
+      line.classList.add('with-playback');
+      const listen = document.createElement('button');
+      listen.type = 'button';
+      listen.className = 'sentence-listen';
+      listen.textContent = '▶';
+      const action = sentence.offset === null ? 'Spela blocket med meningen' : 'Spela från meningen';
+      listen.setAttribute('aria-label', action + ' ”' + sentence.text + '”');
+      listen.title = action;
+      listen.hidden = !sentence.bookmarked;
+      listen.onclick = () => {
+        row.selectedSentence = span;
+        play(span, sentence);
+      };
+      span.listenButton = listen;
+      line.append(listen);
+    }
     row.sentences.push(span);
-    paragraph.append(span);
+    line.append(span);
+    paragraph.append(line);
   }
   if (!row.transcript) row.append(text);
   row.transcript = text;
@@ -1288,16 +1313,12 @@ function renderTimedSentences(row, block, sentences, state) {
       await saveLocalBookmark(block.start, marked, index);
       return marked;
     },
-    select(span, sentence) {
+    play(span, sentence) {
       const offset = sentence.offset ?? 0;
-      sentencePlay.textContent = sentence.offset === null ? 'Lyssna från blockets början' : 'Lyssna från vald mening';
-      sentencePlay.disabled = false;
-      sentencePlay.onclick = () => {
-        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - offset});
-        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, offset);
-        if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, sentence.offset);
-        return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
-      };
+      if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - offset});
+      if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, offset);
+      if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, offset);
+      return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
     },
     update(span) {
       markSentence(span, span.getAttribute('aria-pressed') === 'true');
@@ -1305,10 +1326,7 @@ function renderTimedSentences(row, block, sentences, state) {
     },
   });
   for (const span of row.sentences) markSentence(span, span.getAttribute('aria-pressed') === 'true');
-  if (sentenceHelp.hidden) {
-    sentenceHelp.hidden = sentencePlay.hidden = false;
-    sentencePlay.disabled = true;
-  }
+  sentenceHelp.hidden = false;
 }
 
 function renderJobBlocks(state, version = bookmarkVersion) {
