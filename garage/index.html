@@ -128,10 +128,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #tab-audio-recording { font-weight: 700; color: #9e1d1d; }
 #tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
 #tab-audio-leave::backdrop { background: #0007; }
-.sentence-line { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
-.sentence-line.with-playback { grid-template-columns: 2rem minmax(0, 1fr); gap: .35rem; }
-.sentence-line.with-playback .sentence { grid-column: 2; grid-row: 1; justify-self: start; }
-#blocks .sentence-listen { grid-column: 1; grid-row: 1; padding: 0; min-height: 2rem; background: Canvas; }
+#blocks .sentence-paragraph { position: relative; }
+#blocks .sentence-listen { position: absolute; right: calc(100% + .15rem); width: 1.45rem; height: 1.45rem; padding: 0; background: Canvas; font: .75rem/1 system-ui; }
 .sentence { cursor: pointer; touch-action: manipulation; border-radius: .2rem; }
 .sentence[aria-pressed="true"] { color: #242014; background: #ffe189; }
 .sentence:focus-visible { outline: 2px solid #806000; outline-offset: 2px; }
@@ -923,9 +921,9 @@ const clipButton = (() => {
           if (row.sentences[index] === selected) {
             const mark = document.createElement('mark');
             mark.textContent = span.textContent;
-            span.parentElement.replaceWith(mark);
+            span.replaceWith(mark);
           } else {
-            span.parentElement.replaceWith(span.textContent);
+            span.replaceWith(span.textContent);
           }
         }
         if (!copy.textContent.trim()) copy.textContent = 'Ingen transkriberad text i blocket.';
@@ -1194,10 +1192,50 @@ function updateSharedBlockTranscript(row, block) {
 
 function markSentence(span, marked) {
   span.setAttribute('aria-pressed', String(marked));
-  if (span.listenButton) span.listenButton.hidden = !marked;
+  if (span.listenButton) queueSentencePlaybackLayout(span.parentElement);
   if (marked) markedRows.add(span);
   else markedRows.delete(span);
 }
+
+const pendingSentenceParagraphs = new Set();
+let sentencePlaybackFrame;
+
+function queueSentencePlaybackLayout(paragraph) {
+  pendingSentenceParagraphs.add(paragraph);
+  sentencePlaybackFrame ??= requestAnimationFrame(() => {
+    sentencePlaybackFrame = undefined;
+    for (const paragraph of pendingSentenceParagraphs) {
+      if (!paragraph.isConnected) continue;
+      const top = paragraph.getBoundingClientRect().top;
+      const byLine = new Map();
+      for (const span of paragraph.querySelectorAll('.sentence')) {
+        const button = span.listenButton;
+        if (!button) continue;
+        if (span.getAttribute('aria-pressed') !== 'true') continue;
+        const first = span.getClientRects()[0];
+        if (!first) continue;
+        const line = Math.round(first.top - top);
+        if (!byLine.has(line) || span === document.activeElement || button === document.activeElement) {
+          byLine.set(line, button);
+        }
+      }
+      const visible = new Set(byLine.values());
+      for (const button of paragraph.querySelectorAll('.sentence-listen')) button.hidden = !visible.has(button);
+      for (const [line, button] of byLine) {
+        button.style.top = line + 'px';
+        button.hidden = false;
+      }
+    }
+    pendingSentenceParagraphs.clear();
+  });
+}
+
+const sentenceParagraphObserver = new ResizeObserver(entries => {
+  for (const {target} of entries) {
+    if (target.isConnected) queueSentencePlaybackLayout(target);
+    else sentenceParagraphObserver.unobserve(target);
+  }
+});
 
 function renderSentenceControls(row, start, sentences, {save, play, update, feedback}) {
   const text = row.transcript ?? document.createElement('div');
@@ -1208,6 +1246,10 @@ function renderSentenceControls(row, start, sentences, {save, play, update, feed
     if (!paragraph || sentence.paragraph) {
       if (paragraph) text.append('\n\n');
       paragraph = document.createElement('p');
+      if (play) {
+        paragraph.className = 'sentence-paragraph';
+        sentenceParagraphObserver.observe(paragraph);
+      }
       text.append(paragraph);
     } else {
       paragraph.append(' ');
@@ -1222,6 +1264,7 @@ function renderSentenceControls(row, start, sentences, {save, play, update, feed
     span.addEventListener('click', () => span.focus({preventScroll: true}));
     span.addEventListener('focus', () => {
       row.selectedSentence = span;
+      if (span.listenButton) queueSentencePlaybackLayout(span.parentElement);
     });
 
     async function toggle() {
@@ -1278,10 +1321,8 @@ function renderSentenceControls(row, start, sentences, {save, play, update, feed
       }
     };
     span.setAttribute('aria-pressed', String(Boolean(sentence.bookmarked)));
-    const line = document.createElement('span');
-    line.className = 'sentence-line';
+    paragraph.append(span);
     if (play) {
-      line.classList.add('with-playback');
       const listen = document.createElement('button');
       listen.type = 'button';
       listen.className = 'sentence-listen';
@@ -1289,17 +1330,15 @@ function renderSentenceControls(row, start, sentences, {save, play, update, feed
       const action = sentence.offset === null ? 'Spela blocket med meningen' : 'Spela från meningen';
       listen.setAttribute('aria-label', action + ' ”' + sentence.text + '”');
       listen.title = action;
-      listen.hidden = !sentence.bookmarked;
+      listen.hidden = true;
       listen.onclick = () => {
         row.selectedSentence = span;
         play(span, sentence);
       };
       span.listenButton = listen;
-      line.append(listen);
+      paragraph.append(listen);
     }
     row.sentences.push(span);
-    line.append(span);
-    paragraph.append(line);
   }
   if (!row.transcript) row.append(text);
   row.transcript = text;
