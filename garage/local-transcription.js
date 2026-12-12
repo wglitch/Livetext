@@ -83,8 +83,11 @@ const localJobStorage = (() => {
 
   function open() {
     database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open('livetext-local', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('jobs', {keyPath: 'id'});
+      const request = indexedDB.open('livetext-local', 2);
+      request.onupgradeneeded = event => {
+        if (event.oldVersion < 1) request.result.createObjectStore('jobs', {keyPath: 'id'});
+        request.result.createObjectStore('tabAudio', {keyPath: ['id', 'start']});
+      };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     }).catch(error => {
@@ -97,23 +100,49 @@ const localJobStorage = (() => {
   async function transact(operation) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('jobs', 'readwrite');
+      const transaction = db.transaction(['jobs', 'tabAudio'], 'readwrite');
       const store = transaction.objectStore('jobs');
       let result;
       transaction.oncomplete = () => resolve(result);
       transaction.onabort = () => reject(transaction.error);
-      operation(store, value => { result = value; });
+      operation(store, value => { result = value; }, transaction.objectStore('tabAudio'));
     });
   }
 
-  function access(id, update) {
-    return transact((store, done) => {
+  function tabRange(id) {
+    return IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
+  }
+
+  function wavFromParts(parts) {
+    const bytes = parts.reduce((total, part) => total + part.pcm.size, 0);
+    const rate = 48000;
+    const header = new ArrayBuffer(44);
+    const view = new DataView(header);
+    const tag = (offset, text) => [...text].forEach((character, i) => view.setUint8(offset + i, character.charCodeAt(0)));
+    tag(0, 'RIFF');
+    view.setUint32(4, bytes + 36, true);
+    tag(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, 'data');
+    view.setUint32(40, bytes, true);
+    return new Blob([header, ...parts.map(part => part.pcm)], {type: 'audio/wav'});
+  }
+
+  function access(id, update, includeAudio = false) {
+    return transact((store, done, audio) => {
       const request = store.get(id);
       request.onsuccess = () => {
         const job = request.result;
         if (!job) return;
         if (expiresAt(job) <= Date.now()) {
           store.delete(id);
+          audio.delete(tabRange(id));
           return;
         }
         if (update) {
@@ -121,25 +150,34 @@ const localJobStorage = (() => {
           update(job);
           store.put(job);
         }
-        done({...job, expires: expiresAt(job)});
+        const result = {...job, expires: expiresAt(job)};
+        if (includeAudio && job.tabRecording) {
+          const chunks = audio.getAll(tabRange(id));
+          chunks.onsuccess = () => done({...result, audio: wavFromParts(chunks.result)});
+        } else {
+          done(result);
+        }
       };
     });
   }
 
   return {
-    list: () => transact((store, done) => {
+    list: () => transact((store, done, audio) => {
       const jobs = [];
       const request = store.openCursor();
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return done(jobs);
         const {id, title, created} = cursor.value;
-        if (expiresAt(cursor.value) <= Date.now()) cursor.delete();
+        if (expiresAt(cursor.value) <= Date.now()) {
+          cursor.delete();
+          audio.delete(tabRange(id));
+        }
         else jobs.push({id, title, created: created / 1000, ended: created / 1000, local: true});
         cursor.continue();
       };
     }),
-    get: id => access(id),
+    get: id => access(id, undefined, true),
     bookmark: (id, start, marked) => access(id, job => {
       job.blocks.find(block => block.start === start).bookmarked = marked;
     }),
@@ -151,7 +189,33 @@ const localJobStorage = (() => {
         done(saved);
       });
     },
-    remove: id => transact(store => store.delete(id)),
+    appendTab: (job, block, pcm, first) => transact((store, done, audio) => {
+      const request = store.get(job.id);
+      request.onsuccess = () => {
+        if (!request.result && !first) return;
+        const current = request.result ?? {
+          ...job, tabRecording: true, blocks: [], text: '', savedAt: job.created, expires: job.created + retention,
+        };
+        if (expiresAt(current) <= Date.now()) return;
+        if (current.blocks.some(item => item.start === block.start)) return done(true);
+        current.blocks.push(block);
+        audio.add({id: job.id, start: block.start, pcm});
+        store.put(current);
+        done(true);
+      };
+    }),
+    tabText: (id, start, transcript) => access(id, job => {
+      const block = job.blocks.find(item => item.start === start);
+      if (block) {
+        block.transcript = transcript;
+        block.pendingTranscript = false;
+        job.text = job.blocks.map(item => item.transcript).filter(Boolean).join('\n\n');
+      }
+    }),
+    remove: id => transact((store, done, audio) => {
+      store.delete(id);
+      audio.delete(tabRange(id));
+    }),
   };
 })();
 

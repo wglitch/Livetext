@@ -7,6 +7,7 @@ function initTabAudio() {
   const shareSettings = get('share-settings');
   const title = get('title');
   const sharedLink = get('shared-link');
+  const localLink = get('local-link');
   const stop = get('stop');
   const mute = get('mute');
   const muteStatus = get('mute-status');
@@ -20,7 +21,14 @@ function initTabAudio() {
   const supported = window.isSecureContext && Boolean(navigator.mediaDevices?.getDisplayMedia && Context && window.AudioWorkletNode);
   let session;
 
-  share.onchange = () => { shareSettings.hidden = !share.checked; };
+  function updateSharingMode() {
+    shareSettings.hidden = !share.checked;
+    document.body.classList.toggle('local-file-page', !share.checked);
+    document.body.classList.toggle('tab-file-page', share.checked);
+  }
+
+  share.onchange = updateSharingMode;
+  updateSharingMode();
 
   async function sharedRequest(action, {token, query = {}, body, keepalive = false} = {}) {
     const headers = {'X-Livetext': '1'};
@@ -40,12 +48,43 @@ function initTabAudio() {
     run.part = data.part;
   }
 
-  function archive(run, block) {
-    const pcm = new ArrayBuffer(block.samples.length * 2);
+  function pcm16(samples) {
+    const pcm = new ArrayBuffer(samples.length * 2);
     const view = new DataView(pcm);
-    block.samples.forEach((value, index) => {
+    samples.forEach((value, index) => {
       view.setInt16(index * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true);
     });
+    return pcm;
+  }
+
+  function archiveLocal(run, block) {
+    const part = Math.floor(block.number / 720);
+    const start = (block.number % 720) * 30;
+    let job = run.localParts.get(part);
+    const first = !job;
+    if (first) {
+      job = {id: crypto.randomUUID(), title: 'Flikljud · ' + clock.format(Date.now()), created: Date.now()};
+      if (part > 0) job.title += ' · del ' + (part + 1);
+      run.localParts.set(part, job);
+    }
+    const pcm = new Blob([pcm16(block.samples)]);
+    block.local = run.localWrites = run.localWrites.then(async () => {
+      const saved = await localJobStorage.appendTab(job, {
+        start, duration: block.samples.length / run.context.sampleRate, transcript: '', pendingTranscript: true,
+      }, pcm, first);
+      if (!saved) throw new Error('Det lokala jobbet har raderats eller gått ut.');
+      run.localSaved = true;
+      if (session === run || !session) {
+        localLink.href = '/transkribera-ljudfil#local=' + encodeURIComponent(job.id);
+        localLink.hidden = false;
+      }
+      return {id: job.id, start};
+    });
+    block.local.catch(() => finish(run, 'Kunde inte spara flikljudet lokalt. Webbplatsens lagringsutrymme kan vara fullt.'));
+  }
+
+  function archive(run, block) {
+    const pcm = pcm16(block.samples);
     run.pendingUploads++;
     const upload = run.uploads.then(async () => {
       const options = {token: run.token, query: {number: block.number}, body: pcm};
@@ -63,10 +102,12 @@ function initTabAudio() {
   }
 
   function publishText(run, block, transcript) {
-    if (!block.upload) return;
-    const write = block.upload.then(() => sharedRequest('text', {
-      token: run.token, query: {number: block.number}, body: transcript,
-    }));
+    const write = block.local
+      ? block.local.then(({id, start}) => localJobStorage.tabText(id, start, transcript))
+      : block.upload?.then(() => sharedRequest('text', {
+        token: run.token, query: {number: block.number}, body: transcript,
+      }));
+    if (!write) return;
     run.textWrites.add(write);
     write.catch(error => {
       if (session === run) finish(run, error.message || 'Kunde inte dela texten.');
@@ -75,7 +116,7 @@ function initTabAudio() {
 
   async function recognitionSamples(samples, rate) {
     if (rate === 16000) return samples;
-    const context = new OfflineAudioContext(1, samples.length / 3, 16000);
+    const context = new OfflineAudioContext(1, Math.max(1, Math.ceil(samples.length / 3)), 16000);
     const buffer = context.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const source = context.createBufferSource();
@@ -105,8 +146,8 @@ function initTabAudio() {
   });
   get('new-home').onclick = () => leave.close();
   get('stay').onclick = () => leave.close();
-  get('end-home').onclick = () => {
-    if (session) finish(session, undefined, true);
+  get('end-home').onclick = async () => {
+    if (session) await stopCapture(session, 'Delningen har avslutats.', true);
     location.assign('/');
   };
 
@@ -135,6 +176,7 @@ function initTabAudio() {
     run.capture?.port.close();
     run.context?.close().catch(() => {});
     run.queue.length = 0;
+    run.drained?.();
     if (run.token) {
       const end = () => sharedRequest('stop', {token: run.token, keepalive: true}).catch(() => {});
       if (leaving) end();
@@ -145,11 +187,48 @@ function initTabAudio() {
     if (message) status.textContent = message + (run.dropped ? ' Överhoppade block: ' + run.dropped + '.' : '');
   }
 
+  async function stopCapture(run, message, leaving = false) {
+    if (session !== run || run.stopping) return;
+    run.stopping = true;
+    stop.disabled = true;
+    if (!run.shared && run.capture) {
+      status.textContent = 'Sparar sista ljudet lokalt …';
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 750);
+        run.flushed = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        run.capture.port.postMessage('flush');
+      });
+      if (session !== run) return;
+      run.stream?.getTracks().forEach(track => track.stop());
+      if (!leaving && (run.queue.length || run.block)) {
+        recording.textContent = 'Slutför transkriberingen lokalt';
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 25000);
+          run.drained = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          processQueue(run);
+        });
+      }
+      try {
+        await Promise.all([run.localWrites, ...run.textWrites]);
+        if (run.localSaved) message = 'Flikljudet sparades lokalt och finns på startsidan.';
+      } catch {
+        message = 'Kunde inte spara hela flikljudet lokalt.';
+      }
+    }
+    finish(run, message, leaving);
+  }
+
   function appendBlock(block, transcript) {
     const row = document.createElement('li');
     const time = document.createElement('strong');
     const from = block.number * 30;
-    time.textContent = localTime(from) + '–' + localTime(from + 30);
+    time.textContent = localTime(from) + '–' + localTime(Math.ceil(from + block.duration));
     const paragraph = document.createElement('p');
     paragraph.textContent = transcript || 'Inget tal identifierades i blocket.';
     row.append(time, paragraph);
@@ -176,15 +255,18 @@ function initTabAudio() {
       }).catch(() => finish(run, 'Ljudet kunde inte förberedas för talmodellen.'));
       return;
     }
-    report(run, run.received ? 'Lyssnar på flikljudet …' : 'Lyssnar. Första blocket samlas in …');
+    if (run.stopping) run.drained?.();
+    else report(run, run.received ? 'Lyssnar på flikljudet …' : 'Lyssnar. Första blocket samlas in …');
   }
 
   start.onclick = async () => {
     if (session || !supported) return;
     const run = {queue: [], dropped: 0, language: language.value, shared: share.checked,
-      uploads: Promise.resolve(), pendingUploads: 0, textWrites: new Set()};
+      uploads: Promise.resolve(), pendingUploads: 0, textWrites: new Set(),
+      localWrites: Promise.resolve(), localParts: new Map()};
     session = run;
     start.disabled = language.disabled = share.disabled = title.disabled = true;
+    localLink.hidden = true;
     status.textContent = 'Välj en webbläsarflik och dela dess ljud.';
     try {
       const rate = 48000;
@@ -213,7 +295,7 @@ function initTabAudio() {
         return finish(run, 'Fliken delade inget ljud. Välj fliken igen och slå på delning av flikens ljud.');
       }
       for (const track of [audioTrack, videoTrack]) {
-        track?.addEventListener('ended', () => finish(run, 'Delningen har avslutats.'), {once: true});
+        track?.addEventListener('ended', () => stopCapture(run, 'Delningen har avslutats.'), {once: true});
       }
       stop.disabled = false;
       recording.textContent = run.shared ? 'Spelar in · delas med redaktionen' : 'Spelar in · lokalt';
@@ -253,14 +335,22 @@ function initTabAudio() {
 
       capture.port.onmessage = ({data}) => {
         if (session !== run) return;
+        if (data.flushed) {
+          run.flushed?.();
+          return;
+        }
         run.received = true;
+        data.duration = data.samples.length / context.sampleRate;
         if (run.shared) {
           if (run.pendingUploads >= 3) {
             finish(run, 'Servern hinner inte ta emot flikljudet. Delningen avslutades.');
             return;
           }
           archive(run, data);
+        } else {
+          archiveLocal(run, data);
         }
+        if (run.stopping && data.duration < 0.5) return;
         if (run.queue.length === 3) {
           const dropped = run.queue.shift();
           publishText(run, dropped, 'Transkriberingen hoppades över. Ljudet finns sparat.');
@@ -298,7 +388,7 @@ function initTabAudio() {
     }
   };
 
-  stop.onclick = () => { if (session) finish(session, 'Delningen har avslutats.'); };
+  stop.onclick = () => { if (session) stopCapture(session, 'Delningen har avslutats.'); };
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text.value);

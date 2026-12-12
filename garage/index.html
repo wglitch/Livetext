@@ -184,7 +184,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <section id="tab-audio" hidden>
   <h2>Transkribera flikljud (test)</h2>
   <p>Öppna ljudet i en annan flik i Chrome eller Edge på datorn. Välj fliken och slå på delning av flikens ljud. Första textblocket kan komma efter drygt 30 sekunder.</p>
-  <p class="privacy">Flikljudet transkriberas i den här webbläsaren. Om du väljer att dela sparas ljud och text på Livetext-servern i upp till 24 timmar.</p>
+  <p class="privacy">Flikljud och text sparas i den här webbläsaren i upp till 24 timmar. Om du väljer att dela sparas de i stället på Livetext-servern.</p>
   <div><label><input id="tab-audio-share" type="checkbox"> Dela med redaktionen och spara ljud</label></div>
   <div id="tab-audio-share-settings" hidden>
     <label for="tab-audio-title">Namn på det delade jobbet</label>
@@ -197,6 +197,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <option value="english">Engelska</option>
   </select>
   <button id="tab-audio-start" type="button">Välj flik</button>
+  <a id="tab-audio-local-link" target="_blank" rel="noopener" hidden>Öppna lokalt jobb</a>
   <button id="tab-audio-stop" type="button" disabled>Sluta dela</button>
   <button id="tab-audio-mute" type="button" aria-pressed="false" hidden>Tysta källan</button>
   <p id="tab-audio-recording" hidden></p>
@@ -1143,7 +1144,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
       const text = document.createElement('p');
       text.textContent = state.job?.channel === 'tab-audio'
         ? block.transcript === null ? 'Väntar på transkribering …' : block.transcript || 'Inget tal identifierades i blocket.'
-        : block.transcript || 'Inget tal identifierades i blocket.';
+        : block.transcript || (block.pendingTranscript ? 'Ljud sparat. Text saknas ännu.' : 'Inget tal identifierades i blocket.');
       row.transcript = text;
       row.append(text);
     }
