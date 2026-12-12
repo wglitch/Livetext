@@ -258,6 +258,31 @@ function initTabAudio() {
     return sentences;
   }
 
+  function sentencesFromSegments(transcript, chunks, duration, language) {
+    const segmenter = new Intl.Segmenter(language === 'swedish' ? 'sv' : 'en', {granularity: 'sentence'});
+    const starts = new Map();
+    const ends = new Map();
+    let text = '';
+    for (const chunk of chunks ?? []) {
+      const part = chunk.text.trim();
+      if (!part) continue;
+      if (text) text += ' ';
+      const [start, end] = chunk.timestamp ?? [];
+      starts.set(text.length, start);
+      text += part;
+      ends.set(text.length, end);
+    }
+    return Array.from(segmenter.segment(text || transcript), part => {
+      const sentence = part.segment.trim();
+      const first = part.index + part.segment.length - part.segment.trimStart().length;
+      const offset = starts.get(first);
+      const finish = ends.get(first + sentence.length);
+      const end = Number.isFinite(finish) ? Math.min(finish, duration) : null;
+      const timed = Number.isFinite(offset) && offset >= 0 && end !== null && offset < end;
+      return {text: sentence, offset: timed ? offset : null, end: timed ? end : null, paragraph: false};
+    }).filter(sentence => sentence.text);
+  }
+
   function appendBlock(block, transcript, sentences = [], savedText) {
     const row = document.createElement('li');
     const time = document.createElement('strong');
@@ -426,7 +451,9 @@ function initTabAudio() {
         }
         if (data.ready) run.ready = true;
         else if (run.block) {
-          const sentences = sentencesFromWords(data.words, run.block.duration);
+          const {duration} = run.block;
+          const timed = sentencesFromWords(data.words, duration);
+          const sentences = timed.length ? timed : sentencesFromSegments(data.text, data.chunks, duration, run.language);
           const savedText = publishText(run, run.block, data.text, sentences);
           appendBlock(run.block, data.text, sentences, savedText);
           run.block = undefined;

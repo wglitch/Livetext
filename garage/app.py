@@ -1064,8 +1064,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError
                     sentences = []
                     for item in data["sentences"]:
-                        offset, end = float(item["offset"]), float(item["end"])
-                        if not (0 <= offset < end <= BLOCK_SECONDS) or not isinstance(item["text"], str):
+                        offset, end = item["offset"], item["end"]
+                        if offset is not None or end is not None:
+                            offset, end = float(offset), float(end)
+                            if not 0 <= offset < end <= BLOCK_SECONDS:
+                                raise ValueError
+                        if not isinstance(item["text"], str):
                             raise ValueError
                         sentences.append({"text": item["text"], "offset": offset, "end": end,
                                           "paragraph": bool(item.get("paragraph"))})

@@ -895,7 +895,9 @@ const clipButton = (() => {
       setZoom(-1, {animate: false});
       timeline.hidden = times.hidden = gesture.hidden = false;
       preview.disabled = previewEnd.disabled = download.disabled = false;
-      feedback.textContent = '';
+      feedback.textContent = sentence && !Number.isFinite(sentence.offset)
+        ? 'Meningen saknar en egen ljudtid. Hela blocket är markerat.'
+        : '';
     } catch (error) {
       if (request === current && dialog.open) feedback.textContent = error.message || 'Kunde inte hämta ljudet.';
     } finally {
@@ -1293,10 +1295,12 @@ function renderTimedSentences(row, block, sentences, state) {
       return marked;
     },
     select(span, sentence) {
+      const offset = sentence.offset ?? 0;
+      sentencePlay.textContent = sentence.offset === null ? 'Lyssna från blockets början' : 'Lyssna från vald mening';
       sentencePlay.disabled = false;
       sentencePlay.onclick = () => {
-        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - sentence.offset});
-        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, sentence.offset);
+        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - offset});
+        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, offset);
         if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, sentence.offset);
         return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
       };

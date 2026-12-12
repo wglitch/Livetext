@@ -23,9 +23,11 @@ function createLocalTranscriptionWorker(language = 'swedish', sentenceTiming = f
   const model = language === 'english'
     ? {id: 'Xenova/whisper-base', revision: '64da57285918e20ea79ea5c88eed7197933abaa8', language: 'english', name: 'Whisper'}
     : {id: 'onnx-community/kb-whisper-base-ONNX', revision: 'c55e1df3a2f5e3abaf0c35abbe3c8dc3189e2195', language: 'swedish', name: 'KB-Whisper'};
+  // This KB-Whisper export exposes segment timestamps but lacks decoder attention outputs.
+  const wordTiming = sentenceTiming && language === 'english';
   const source = `
   const model = ${JSON.stringify(model)};
-  let wordTiming = ${Boolean(sentenceTiming)};
+  let wordTiming = ${wordTiming};
   let transcriber;
   self.onmessage = async ({ data: samples }) => {
     const prepare = samples?.prepare === true;
