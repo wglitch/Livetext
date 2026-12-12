@@ -15,6 +15,8 @@ function initTabAudio() {
   const leave = get('leave');
   const status = get('status');
   const blocks = get('blocks');
+  const sentenceHelp = get('sentence-help');
+  const bookmarkFeedback = get('bookmark-status');
   const copy = get('copy');
   const text = get('text');
   const Context = window.AudioContext;
@@ -114,6 +116,7 @@ function initTabAudio() {
     write.catch(error => {
       if (session === run) finish(run, error.message || 'Kunde inte dela texten.');
     }).finally(() => run.textWrites.delete(write));
+    return write;
   }
 
   async function recognitionSamples(samples, rate) {
@@ -255,14 +258,34 @@ function initTabAudio() {
     return sentences;
   }
 
-  function appendBlock(block, transcript) {
+  function appendBlock(block, transcript, sentences = [], savedText) {
     const row = document.createElement('li');
     const time = document.createElement('strong');
     const from = block.number * 30;
     time.textContent = localTime(from) + '–' + localTime(Math.ceil(from + block.duration));
-    const paragraph = document.createElement('p');
-    paragraph.textContent = transcript || 'Inget tal identifierades i blocket.';
-    row.append(time, paragraph);
+    row.append(time);
+    if (sentences.length) {
+      sentenceHelp.hidden = false;
+      renderSentenceControls(row, from, sentences, {
+        feedback: bookmarkFeedback,
+        async save(marked, index) {
+          await savedText;
+          if (block.local) {
+            const {id, start} = await block.local;
+            if (!await localJobStorage.bookmark(id, start, marked, index)) {
+              throw new Error('Det lokala jobbet finns inte längre.');
+            }
+            return marked;
+          }
+          const {job} = await block.upload;
+          return setSharedBookmark(job, (block.number % 720) * 30, marked, index);
+        },
+      });
+    } else {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = transcript || 'Inget tal identifierades i blocket.';
+      row.append(paragraph);
+    }
     blocks.append(row);
     if (transcript) {
       text.value += (text.value ? '\n\n' : '') + transcript;
@@ -361,6 +384,7 @@ function initTabAudio() {
       }
       run.capture = capture;
       blocks.replaceChildren();
+      sentenceHelp.hidden = bookmarkFeedback.hidden = true;
       text.value = '';
       text.hidden = copy.hidden = true;
 
@@ -402,8 +426,9 @@ function initTabAudio() {
         }
         if (data.ready) run.ready = true;
         else if (run.block) {
-          appendBlock(run.block, data.text);
-          publishText(run, run.block, data.text, sentencesFromWords(data.words, run.block.duration));
+          const sentences = sentencesFromWords(data.words, run.block.duration);
+          const savedText = publishText(run, run.block, data.text, sentences);
+          appendBlock(run.block, data.text, sentences, savedText);
           run.block = undefined;
         }
         processQueue(run);

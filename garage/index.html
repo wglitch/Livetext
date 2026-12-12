@@ -218,6 +218,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   </dialog>
   <button id="tab-audio-copy" type="button" hidden>Kopiera all text</button>
   <textarea id="tab-audio-text" aria-label="All transkriberad text" readonly hidden></textarea>
+  <p id="tab-audio-sentence-help" hidden>Dubbeltryck eller dubbelklicka på en mening för att stjärnmärka den.</p>
+  <p id="tab-audio-bookmark-status" role="status" hidden></p>
   <ol id="tab-audio-blocks" aria-label="Transkriberade block"></ol>
 </section>
 <section id="comparison" hidden>
@@ -1195,7 +1197,7 @@ function markSentence(span, marked) {
   else markedRows.delete(span);
 }
 
-function renderTimedSentences(row, block, sentences, state) {
+function renderSentenceControls(row, start, sentences, {save, select, update, feedback}) {
   const text = row.transcript ?? document.createElement('div');
   text.replaceChildren();
   row.sentences = [];
@@ -1213,35 +1215,28 @@ function renderTimedSentences(row, block, sentences, state) {
     span.tabIndex = 0;
     span.setAttribute('role', 'button');
     span.textContent = sentence.text;
-    span.blockStart = block.start + sentence.offset;
+    span.blockStart = start + sentence.offset;
     span.audioBounds = sentence;
     span.addEventListener('click', () => span.focus({preventScroll: true}));
     span.addEventListener('focus', () => {
-      sentencePlay.disabled = false;
       row.selectedSentence = span;
-      sentencePlay.onclick = () => {
-        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - sentence.offset});
-        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, sentence.offset);
-        if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, sentence.offset);
-        return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
-      };
+      select?.(span, sentence);
     });
 
     async function toggle() {
       if (span.getAttribute('aria-busy') === 'true') return;
       span.setAttribute('aria-busy', 'true');
-      bookmarkStatus.hidden = true;
+      feedback.hidden = true;
       span.focus({preventScroll: true});
       const selection = document.getSelection();
       if (selection?.anchorNode && span.contains(selection.anchorNode)) selection.removeAllRanges();
       try {
         const marked = span.getAttribute('aria-pressed') !== 'true';
-        if (localPage) await saveLocalBookmark(block.start, marked, index);
-        markSentence(span, localPage ? marked : await setSharedBookmark(state.job.id, block.start, marked, index));
-        updateBookmarkNavigation();
+        span.setAttribute('aria-pressed', String(await save(marked, index)));
+        update?.(span);
       } catch (error) {
-        bookmarkStatus.hidden = false;
-        bookmarkStatus.textContent = error.message;
+        feedback.hidden = false;
+        feedback.textContent = error.message;
       } finally {
         span.removeAttribute('aria-busy');
       }
@@ -1281,12 +1276,37 @@ function renderTimedSentences(row, block, sentences, state) {
         if (!event.repeat) toggle();
       }
     };
-    markSentence(span, Boolean(sentence.bookmarked));
+    span.setAttribute('aria-pressed', String(Boolean(sentence.bookmarked)));
     row.sentences.push(span);
     paragraph.append(span);
   }
   if (!row.transcript) row.append(text);
   row.transcript = text;
+}
+
+function renderTimedSentences(row, block, sentences, state) {
+  renderSentenceControls(row, block.start, sentences, {
+    feedback: bookmarkStatus,
+    async save(marked, index) {
+      if (!localPage) return setSharedBookmark(state.job.id, block.start, marked, index);
+      await saveLocalBookmark(block.start, marked, index);
+      return marked;
+    },
+    select(span, sentence) {
+      sentencePlay.disabled = false;
+      sentencePlay.onclick = () => {
+        if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - sentence.offset});
+        if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, sentence.offset);
+        if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, sentence.offset);
+        return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
+      };
+    },
+    update(span) {
+      markSentence(span, span.getAttribute('aria-pressed') === 'true');
+      updateBookmarkNavigation();
+    },
+  });
+  for (const span of row.sentences) markSentence(span, span.getAttribute('aria-pressed') === 'true');
   if (sentenceHelp.hidden) {
     sentenceHelp.hidden = sentencePlay.hidden = false;
     sentencePlay.disabled = true;
