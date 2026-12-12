@@ -109,7 +109,7 @@ class ActiveJob:
     stop: threading.Event = field(default_factory=threading.Event)
     status: str = "Startar …"
     is_live: bool | None = None
-    sentence_timing: bool = False
+    sentence_timing: bool = True
 
 
 class UnusableBlock(Exception):
@@ -975,7 +975,7 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 409, {"error": f"{MAX_ACTIVE_JOBS} källor kör redan."}
             else:
                 now = time.time()
-                job = ActiveJob(channel, sentence_timing=query.get("sentences") == ["1"])
+                job = ActiveJob(channel)
                 with sqlite3.connect(DATABASE) as db:
                     job_id = db.execute(
                         "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "

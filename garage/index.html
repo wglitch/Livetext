@@ -130,7 +130,6 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #tab-audio-recording { font-weight: 700; color: #9e1d1d; }
 #tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
 #tab-audio-leave::backdrop { background: #0007; }
-#sentence-option { display: block; margin-top: .55rem; }
 .sentence { cursor: pointer; touch-action: manipulation; border-radius: .2rem; }
 .sentence[aria-pressed="true"] { color: #242014; background: #ffe189; }
 .sentence:focus-visible { outline: 2px solid #806000; outline-offset: 2px; }
@@ -158,7 +157,6 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
         <option value="sample">Snabbprov</option>
       </select>
     </div>
-    <label id="sentence-option" hidden><input id="sentence-timing" type="checkbox"> Testa meningsfavoriter</label>
     <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
@@ -322,8 +320,6 @@ const displayed = new Map();
 const previousStar = document.querySelector('#previous-star');
 const nextStar = document.querySelector('#next-star');
 const bookmarkStatus = document.querySelector('#bookmark-status');
-const sentenceOption = document.querySelector('#sentence-option');
-const sentenceTiming = document.querySelector('#sentence-timing');
 const sentenceHelp = document.querySelector('#sentence-help');
 const sentencePlay = document.querySelector('#sentence-play');
 const markedRows = new Set();
@@ -1012,8 +1008,6 @@ function updateAvailability() {
   const full = activeJobs.length >= maxActiveJobs;
 
   channel.disabled = !catalogLoaded || starting;
-  sentenceOption.hidden = (sourceKind(channel.value) !== 'sr' && channel.value !== 'svt-test') || Boolean(existing);
-  sentenceTiming.disabled = starting;
   start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
   start.disabled = channel.disabled ||
     (!existing && full);
@@ -1445,7 +1439,6 @@ document.querySelector('#new-job').onsubmit = async event => {
   updateAvailability();
   try {
     const query = new URLSearchParams({channel: channel.value});
-    if (!sentenceOption.hidden && sentenceTiming.checked) query.set('sentences', '1');
     if (channel.value === 'svt-test') {
       query.set('url', svtUrl.value.trim());
       query.set('mode', document.querySelector('#svt-mode').value);
