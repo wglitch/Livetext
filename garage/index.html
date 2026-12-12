@@ -130,6 +130,11 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #tab-audio-recording { font-weight: 700; color: #9e1d1d; }
 #tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
 #tab-audio-leave::backdrop { background: #0007; }
+#sentence-option { display: block; margin-top: .55rem; }
+.sentence { cursor: pointer; touch-action: manipulation; border-radius: .2rem; }
+.sentence[aria-pressed="true"] { color: #242014; background: #ffe189; }
+.sentence:focus-visible { outline: 2px solid #806000; outline-offset: 2px; }
+#sentence-help { margin: .25rem 0; }
 </style>
 <header>
   <h1>Livetext</h1>
@@ -153,6 +158,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
         <option value="sample">Snabbprov</option>
       </select>
     </div>
+    <label id="sentence-option" hidden><input id="sentence-timing" type="checkbox"> Testa meningsfavoriter</label>
     <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
@@ -250,6 +256,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
       <button id="previous-star" type="button" disabled>↑ Föregående stjärna</button>
       <button id="next-star" type="button" disabled>↓ Nästa stjärna</button>
     </div>
+    <p id="sentence-help" hidden>Dubbeltryck eller dubbelklicka på en mening för att stjärnmärka den.</p>
+    <button id="sentence-play" type="button" hidden>Lyssna från vald mening</button>
     <p id="bookmark-status" role="status" hidden></p>
     <div id="player" aria-label="Ljudspelare" hidden>
       <audio id="audio" controls preload="none"></audio>
@@ -312,6 +320,10 @@ const displayed = new Map();
 const previousStar = document.querySelector('#previous-star');
 const nextStar = document.querySelector('#next-star');
 const bookmarkStatus = document.querySelector('#bookmark-status');
+const sentenceOption = document.querySelector('#sentence-option');
+const sentenceTiming = document.querySelector('#sentence-timing');
+const sentenceHelp = document.querySelector('#sentence-help');
+const sentencePlay = document.querySelector('#sentence-play');
 const markedRows = new Set();
 let lastJump;
 let bookmarkVersion = 0;
@@ -922,6 +934,8 @@ function updateAvailability() {
   const full = activeJobs.length >= maxActiveJobs;
 
   channel.disabled = !catalogLoaded || starting;
+  sentenceOption.hidden = sourceKind(channel.value) !== 'sr' || Boolean(existing);
+  sentenceTiming.disabled = starting;
   start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
   start.disabled = channel.disabled ||
     (!existing && full);
@@ -1024,8 +1038,9 @@ function jumpBookmark(direction) {
   updateBookmarkNavigation();
 }
 
-async function setSharedBookmark(id, start, marked) {
+async function setSharedBookmark(id, start, marked, sentence) {
   const query = new URLSearchParams({job: id, start, marked: marked ? '1' : '0'});
+  if (sentence !== undefined) query.set('sentence', sentence);
   const response = await fetch('/bookmark?' + query, {
     method: 'POST', headers: {'X-Livetext': '1'},
   });
@@ -1070,6 +1085,7 @@ async function refreshJob() {
     blocks.replaceChildren();
     displayed.clear();
     markedRows.clear();
+    sentenceHelp.hidden = sentencePlay.hidden = true;
     updateBookmarkNavigation();
     return false;
   }
@@ -1099,16 +1115,111 @@ function updateSharedBlockTranscript(row, block) {
   if (row.transcript.textContent !== text) row.transcript.textContent = text;
 }
 
+function markSentence(span, marked) {
+  span.setAttribute('aria-pressed', String(marked));
+  if (marked) markedRows.add(span);
+  else markedRows.delete(span);
+}
+
+function renderTimedSentences(row, block, sentences, state) {
+  const text = document.createElement('div');
+  row.sentences = [];
+  let paragraph;
+  for (const [index, sentence] of sentences.entries()) {
+    if (!paragraph || sentence.paragraph) {
+      if (paragraph) text.append('\n\n');
+      paragraph = document.createElement('p');
+      text.append(paragraph);
+    } else {
+      paragraph.append(' ');
+    }
+    const span = document.createElement('span');
+    span.className = 'sentence';
+    span.tabIndex = 0;
+    span.setAttribute('role', 'button');
+    span.textContent = sentence.text;
+    span.blockStart = block.start + sentence.offset;
+    span.addEventListener('focus', () => {
+      sentencePlay.hidden = false;
+      sentencePlay.onclick = () => playBlock(state.job.channel, state.sources, span.blockStart * 1000);
+    });
+
+    async function toggle() {
+      if (span.getAttribute('aria-busy') === 'true') return;
+      span.setAttribute('aria-busy', 'true');
+      bookmarkStatus.hidden = true;
+      span.focus({preventScroll: true});
+      const selection = document.getSelection();
+      if (selection?.anchorNode && span.contains(selection.anchorNode)) selection.removeAllRanges();
+      try {
+        const marked = span.getAttribute('aria-pressed') !== 'true';
+        markSentence(span, await setSharedBookmark(state.job.id, block.start, marked, index));
+        updateBookmarkNavigation();
+      } catch (error) {
+        bookmarkStatus.hidden = false;
+        bookmarkStatus.textContent = error.message;
+      } finally {
+        span.removeAttribute('aria-busy');
+      }
+    }
+
+    let touch;
+    let lastTap = 0;
+    let lastTouchToggle = -Infinity;
+    span.onpointerdown = event => {
+      if (event.pointerType === 'touch') touch = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    };
+    span.onpointercancel = () => { touch = undefined; lastTap = 0; };
+    span.onpointerup = event => {
+      if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return;
+      if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) <= 12) {
+        const now = performance.now();
+        if (lastTap && now - lastTap <= 350) {
+          lastTap = 0;
+          lastTouchToggle = now;
+          toggle();
+        } else {
+          lastTap = now;
+        }
+      } else {
+        lastTap = 0;
+      }
+      touch = undefined;
+    };
+    span.ondblclick = event => {
+      event.preventDefault();
+      if (performance.now() - lastTouchToggle > 500 && event.pointerType !== 'touch' &&
+          !event.sourceCapabilities?.firesTouchEvents) toggle();
+    };
+    span.onkeydown = event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (!event.repeat) toggle();
+      }
+    };
+    markSentence(span, Boolean(sentence.bookmarked));
+    row.sentences.push(span);
+    paragraph.append(span);
+  }
+  row.transcript = text;
+  row.append(text);
+  sentenceHelp.hidden = false;
+}
+
 function renderJobBlocks(state, version = bookmarkVersion) {
   const follow = !localPage && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 64;
   let added = false;
   for (const block of state.blocks) {
+    const sentences = block.sentences ? JSON.parse(block.sentences) : [];
     const existing = displayed.get(block.start);
     if (existing) {
       if (state.job?.channel === 'tab-audio') updateSharedBlockTranscript(existing, block);
       if (version === bookmarkVersion && !existing.star.disabled) {
         showBookmark(existing, Boolean(block.bookmarked));
       }
+      if (version === bookmarkVersion) existing.sentences?.forEach((span, index) => {
+        if (span.getAttribute('aria-busy') !== 'true') markSentence(span, Boolean(sentences[index]?.bookmarked));
+      });
       continue;
     }
     const date = new Date(block.start * 1000);
@@ -1160,6 +1271,8 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     row.append(actions);
     if (block.music_filtered) {
       timing.textContent = 'Musik filtrerad · ' + timing.textContent;
+    } else if (sentences.length) {
+      renderTimedSentences(row, block, sentences, state);
     } else {
       const text = document.createElement('p');
       text.textContent = state.job?.channel === 'tab-audio'
@@ -1216,6 +1329,7 @@ document.querySelector('#new-job').onsubmit = async event => {
   updateAvailability();
   try {
     const query = new URLSearchParams({channel: channel.value});
+    if (!sentenceOption.hidden && sentenceTiming.checked) query.set('sentences', '1');
     if (channel.value === 'svt-test') {
       query.set('url', svtUrl.value.trim());
       query.set('mode', document.querySelector('#svt-mode').value);

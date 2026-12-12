@@ -109,6 +109,7 @@ class ActiveJob:
     stop: threading.Event = field(default_factory=threading.Event)
     status: str = "Startar …"
     is_live: bool | None = None
+    sentence_timing: bool = False
 
 
 class UnusableBlock(Exception):
@@ -129,7 +130,7 @@ def get_model():
         return model
 
 
-def recognize_block(model, samples, job_id, stop):
+def recognize_block(model, samples, job_id, stop, sentence_timing=False):
     global inferencing
     ticket = (time.monotonic_ns(), job_id)
     with inference:
@@ -157,7 +158,7 @@ def recognize_block(model, samples, job_id, stop):
             waiting_blocks.remove(ticket)
             inference.notify_all()
     try:
-        return recognize(model, samples)
+        return recognize(model, samples, sentence_timing=True) if sentence_timing else recognize(model, samples)
     finally:
         with inference:
             inferencing = False
@@ -370,12 +371,51 @@ def format_transcript(segments):
     return "\n\n".join(paragraphs)
 
 
-def recognize(model, samples):
+SENTENCE_ABBREVIATIONS = {"bl.a.", "dvs.", "d.v.s.", "dr.", "etc.", "fr.o.m.", "kl.", "m.fl.", "m.m.", "t.ex.", "t.o.m.", "ca."}
+
+
+def timed_sentences(segments, duration):
+    sentences = []
+    words = []
+    start = None
+    previous_end = None
+    paragraph = False
+    for segment in segments:
+        if segment.text.strip() and not segment.words:
+            return []
+        for word in segment.words or ():
+            text = word.word.strip()
+            if not text:
+                continue
+            if not words:
+                if word.start is None or not math.isfinite(word.start) or not 0 <= word.start < duration:
+                    return []
+                start = round(word.start, 3)
+                paragraph = previous_end is not None and word.start - previous_end >= 0.75
+            words.append(text)
+            previous_end = word.end
+            ending = text.rstrip('"”»’\')]}')
+            terminal = ending.endswith(("!", "?")) or (
+                ending.endswith(".") and ending.casefold() not in SENTENCE_ABBREVIATIONS
+                and not re.fullmatch(r"[A-Za-zÅÄÖåäö0-9]\.", ending)
+            )
+            if terminal:
+                sentences.append({"text": " ".join(words), "offset": start, "paragraph": paragraph})
+                words = []
+    if words:
+        sentences.append({"text": " ".join(words), "offset": start, "paragraph": paragraph})
+    return sentences
+
+
+def recognize(model, samples, sentence_timing=False):
     segments, _ = model.transcribe(
         samples, language="sv", beam_size=1, vad_filter=True,
-        condition_on_previous_text=False,
+        condition_on_previous_text=False, word_timestamps=sentence_timing,
     )
-    return format_transcript(segments)
+    if not sentence_timing:
+        return format_transcript(segments)
+    segments = list(segments)
+    return format_transcript(segments), timed_sentences(segments, len(samples) / SAMPLE_RATE)
 
 
 def normalize_svt_url(value):
@@ -641,12 +681,13 @@ def transcribe_svt(job_id, job, url, full_program=False):
         set_status(job, "SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None):
+def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None, sentences=None):
     with sqlite3.connect(DATABASE) as db:
         db.execute(
-            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start, saved_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered), audio_start, time.time()),
+            "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start, saved_at, sentences) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, start, transcript, elapsed, duration, delay, int(music_filtered), audio_start, time.time(),
+             json.dumps(sentences, ensure_ascii=False) if sentences else None),
         )
         db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
 
@@ -687,12 +728,14 @@ def transcribe_radio(job_id, job):
             set_status(job, f"Transkriberar {label} …")
             samples = read_block(parts, start)
             music_filtered = music_filter.is_music_only(samples)
-            transcript = "" if music_filtered else recognize_block(model, samples, job_id, stop)
+            result = "" if music_filtered else recognize_block(model, samples, job_id, stop, job.sentence_timing)
             if stop.is_set():
                 break
+            transcript, sentences = result if isinstance(result, tuple) else (result, None)
             elapsed = round(time.monotonic() - began, 1)
             delay = round(max(0, time.time() - start - BLOCK_SECONDS), 1)
-            save_block(job_id, start, transcript, elapsed, delay=delay, music_filtered=music_filtered)
+            save_block(job_id, start, transcript, elapsed, delay=delay, music_filtered=music_filtered,
+                       sentences=sentences)
             set_status(job, f"{label} pågår. Senaste blocket tog {elapsed:g} s, eftersläpning {delay:g} s.")
             start += BLOCK_SECONDS
         except UnusableBlock as error:
@@ -896,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 409, {"error": f"{MAX_ACTIVE_JOBS} källor kör redan."}
             else:
                 now = time.time()
-                job = ActiveJob(channel)
+                job = ActiveJob(channel, sentence_timing=channel != SVT_TEST and query.get("sentences") == ["1"])
                 with sqlite3.connect(DATABASE) as db:
                     job_id = db.execute(
                         "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "
@@ -1075,10 +1118,16 @@ class Handler(BaseHTTPRequestHandler):
             job_id = int(query.get("job", [""])[0])
             start = int(query.get("start", [""])[0])
             marked = query.get("marked", [""])[0]
+            sentence = int(query["sentence"][0]) if "sentence" in query else None
+            if sentence is not None and sentence < 0:
+                raise ValueError
             if job_id <= 0 or start < 0 or marked not in ("0", "1"):
                 raise ValueError
         except ValueError:
             self.json_response(400, {"error": "Ogiltigt bokmärke."})
+            return
+        if sentence is not None:
+            self.save_sentence_bookmark(job_id, start, sentence, marked == "1")
             return
         with sqlite3.connect(DATABASE) as db:
             changed = db.execute(
@@ -1090,6 +1139,24 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(404, {"error": "Blocket finns inte längre."})
             return
         self.json_response(200, {"bookmarked": marked == "1"})
+
+
+    def save_sentence_bookmark(self, job_id, start, index, marked):
+        with sqlite3.connect(DATABASE) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT sentences FROM job_blocks JOIN jobs ON jobs.id = job_blocks.job_id "
+                "WHERE job_id = ? AND start = ? AND (ended IS NULL OR ended >= ?)",
+                (job_id, start, time.time() - RETENTION),
+            ).fetchone()
+            sentences = json.loads(row[0]) if row and row[0] else []
+            if index >= len(sentences):
+                self.json_response(404, {"error": "Meningen finns inte längre."})
+                return
+            sentences[index]["bookmarked"] = marked
+            db.execute("UPDATE job_blocks SET sentences = ? WHERE job_id = ? AND start = ?",
+                       (json.dumps(sentences, ensure_ascii=False), job_id, start))
+        self.json_response(200, {"bookmarked": marked})
 
 
 def init_database(db):
@@ -1111,6 +1178,8 @@ def init_database(db):
     )
     db.execute("CREATE INDEX IF NOT EXISTS tab_audio_captured ON tab_audio(captured)")
     block_columns = {row[1] for row in db.execute("PRAGMA table_info(job_blocks)")}
+    if "sentences" not in block_columns:
+        db.execute("ALTER TABLE job_blocks ADD COLUMN sentences TEXT")
     if "saved_at" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN saved_at REAL")
         db.execute("UPDATE job_blocks SET saved_at = (SELECT updated FROM jobs WHERE id = job_blocks.job_id)")
