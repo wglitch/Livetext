@@ -119,18 +119,6 @@ function initTabAudio() {
     return write;
   }
 
-  async function recognitionSamples(samples, rate) {
-    if (rate === 16000) return samples;
-    const context = new OfflineAudioContext(1, Math.max(1, Math.ceil(samples.length / 3)), 16000);
-    const buffer = context.createBuffer(1, samples.length, rate);
-    buffer.copyToChannel(samples, 0);
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(context.destination);
-    source.start();
-    return (await context.startRendering()).getChannelData(0);
-  }
-
   function report(run, message) {
     if (session !== run) return;
     const queued = run.queue.length ? ' Väntande block: ' + run.queue.length + '.' : '';

@@ -1,3 +1,15 @@
+async function recognitionSamples(samples, rate) {
+  if (rate === 16000) return samples;
+  const context = new OfflineAudioContext(1, Math.max(1, Math.ceil(samples.length * 16000 / rate)), 16000);
+  const buffer = context.createBuffer(1, samples.length, rate);
+  buffer.copyToChannel(samples, 0);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.start();
+  return (await context.startRendering()).getChannelData(0);
+}
+
 async function readLocalAudio(file) {
   const Context = window.AudioContext || window.webkitAudioContext;
   const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;

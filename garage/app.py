@@ -973,9 +973,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning", "/flikljud", "/sa-gor-du"):
+        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning", "/flikljud", "/sa-gor-du", "/diktering"):
             policy = None
-            if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler", "/flikljud"):
+            if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler", "/flikljud", "/diktering"):
                 policy = (
                     "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
                     "worker-src 'self' blob:; media-src blob:; style-src 'unsafe-inline'; "
@@ -984,7 +984,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             self.send_body(200, "text/html; charset=utf-8", PAGE.read_bytes(), policy)
             return
-        if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js", "/tab-audio.js", "/tab-audio-worklet.js"):
+        if request.path in ("/local-transcription.js", "/audio-comparison.js", "/watch.js", "/tab-audio.js", "/tab-audio-worklet.js", "/dictation.js"):
             self.send_body(200, "text/javascript; charset=utf-8", PAGE.with_name(request.path[1:]).read_bytes())
             return
         if request.path == "/tab-audio-wav":

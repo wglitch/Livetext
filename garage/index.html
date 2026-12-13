@@ -7,6 +7,8 @@
 body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
 header { padding: .4rem 0; }
 .site-nav { display: flex; flex-wrap: wrap; gap: .45rem 1.15rem; }
+#dictation { max-width: 46rem; }
+#dictation-text { display: block; box-sizing: border-box; width: 100%; margin: .25rem 0 .6rem; font: inherit; }
 #site-byline { margin: -.4rem 0 .75rem; }
 #jobs li.local-job, .local-file-page #local-form, .local-file-page #layout {
   border: 3px solid #111;
@@ -141,7 +143,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 </style>
 <header>
   <h1>Livetext</h1>
-  <small id="site-byline" hidden>ett verktyg utvecklat av Daniel Wåckner</small>
+  <small id="site-byline" hidden>Utvecklad av Daniel Wåckner med stöd av Codex.</small>
   <nav class="site-nav" aria-label="Livetext">
     <a id="home-link" href="/" hidden>← Startsidan</a>
     <a href="/sa-gor-du">Så gör du</a>
@@ -180,7 +182,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     </div>
     <a id="browser-source" href="/flikljud" hidden>Välj webbläsarflik</a>
     <button id="start" type="submit" disabled>Transkribera</button>
-    <p><a href="/transkribera-ljudfil">Transkribera lokal ljudfil</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler</a></p>
+    <p><a href="/transkribera-ljudfil">Transkribera lokal ljudfil</a> · <a href="/diktering">Diktering (beta)</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler (beta)</a></p>
     <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
@@ -203,6 +205,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <dd>Kopiera länken från adressfältet eller från Dela och klistra in den i Livetext. Välj svenska eller engelska och tryck på <strong>Transkribera</strong>. Garageservern hämtar ljudet medan jobbet körs, även om du stänger YouTube-fliken.</dd>
     <dt><strong>Transkribera lokal ljudfil</strong></dt>
     <dd>Välj en ljudfil på datorn. På iPhone kan du först spara ett röstmemo i Filer. Tryck sedan på <strong>Transkribera</strong>.</dd>
+    <dt><strong>Diktering (beta)</strong></dt>
+    <dd>Tryck på <strong>Börja diktera</strong> och tillåt mikrofonen. Texten fylls på ungefär var 30:e sekund plus bearbetningstid. Tryck på <strong>Stopp</strong> för att få med slutet och kopiera sedan texten.</dd>
     <dt><strong>Annat ljud (via webbläsare)</strong></dt>
     <dd>Öppna ljudkällan i en webbläsarflik, välj den via <strong>Välj flik</strong> i Livetext och se till att flikens ljud delas.</dd>
   </dl>
@@ -266,8 +270,24 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   <p id="tab-audio-bookmark-status" role="status" hidden></p>
   <ol id="tab-audio-blocks" aria-label="Transkriberade block"></ol>
 </section>
+<section id="dictation" hidden>
+  <h2>Diktering (beta)</h2>
+  <p>Tala i mikrofonen. Texten fylls på efter varje 30-sekundersblock. Tryck på Stopp för att få med slutet.</p>
+  <p><strong>Ljudet stannar på din enhet.</strong> Texten sparas inte automatiskt. Kopiera den innan du stänger sidan.</p>
+  <label for="dictation-language">Språk</label>
+  <select id="dictation-language">
+    <option value="swedish">Svenska</option>
+    <option value="english">Engelska</option>
+  </select>
+  <button id="dictation-start" type="button">Börja diktera</button>
+  <button id="dictation-stop" type="button" disabled>Stopp</button>
+  <p id="dictation-status" role="status"></p>
+  <label for="dictation-text">Dikterad text</label>
+  <textarea id="dictation-text" rows="10"></textarea>
+  <button id="dictation-copy" type="button" disabled>Kopiera text</button>
+</section>
 <section id="comparison" hidden>
-  <h2>Jämför ljudfiler (test)</h2>
+  <h2>Jämför ljudfiler (beta)</h2>
   <p>Välj två till fem versioner av samma ljud. Ljud och text bearbetas i den här webbläsaren och sparas inte.</p>
   <label for="comparison-file">Välj ljudfiler</label>
   <input id="comparison-file" type="file" accept="audio/*,.m4a,.mp3,.wav" multiple>
@@ -645,6 +665,7 @@ const comparisonPage = location.pathname === '/jamfor-ljudfiler';
 const watchPage = location.pathname === '/bevakning';
 const tabAudioPage = location.pathname === '/flikljud';
 const guidePage = location.pathname === '/sa-gor-du';
+const dictationPage = location.pathname === '/diktering';
 const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
@@ -1624,17 +1645,17 @@ stop.onclick = async () => {
     stop.disabled = false;
   }
 };
-document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage || guidePage;
+document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage || guidePage || dictationPage;
 document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
 document.body.classList.toggle('local-file-page', localPage);
 document.body.classList.toggle('tab-file-page', tabAudioPage);
-document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage && !guidePage;
+document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage && !guidePage && !dictationPage;
 document.querySelector('#layout').hidden = !jobId;
 if (guidePage) document.querySelector('#guide').hidden = false;
 else if (localPage) initLocalTranscription();
-else if (comparisonPage || watchPage || tabAudioPage) {
+else if (comparisonPage || watchPage || tabAudioPage || dictationPage) {
   const script = document.createElement('script');
-  script.src = watchPage ? '/watch.js' : tabAudioPage ? '/tab-audio.js' : '/audio-comparison.js';
+  script.src = dictationPage ? '/dictation.js' : watchPage ? '/watch.js' : tabAudioPage ? '/tab-audio.js' : '/audio-comparison.js';
   document.head.append(script);
 } else {
   if (jobId) loadHls();
