@@ -40,7 +40,7 @@ function initTabAudio() {
       method: 'POST', headers, body, keepalive,
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Kunde inte dela flikljudet.');
+    if (!response.ok) throw new Error(data.error || 'Kunde inte dela webbläsarljudet.');
     return data;
   }
 
@@ -66,7 +66,7 @@ function initTabAudio() {
     let job = run.localParts.get(part);
     const first = !job;
     if (first) {
-      job = {id: crypto.randomUUID(), title: 'Flikljud · ' + clock.format(Date.now()), created: Date.now()};
+      job = {id: crypto.randomUUID(), title: 'Ljud från webbläsare · ' + clock.format(Date.now()), created: Date.now()};
       if (part > 0) job.title += ' · del ' + (part + 1);
       run.localParts.set(part, job);
     }
@@ -83,7 +83,7 @@ function initTabAudio() {
       }
       return {id: job.id, start};
     });
-    block.local.catch(() => finish(run, 'Kunde inte spara flikljudet lokalt. Webbplatsens lagringsutrymme kan vara fullt.'));
+    block.local.catch(() => finish(run, 'Kunde inte spara webbläsarljudet lokalt. Webbplatsens lagringsutrymme kan vara fullt.'));
   }
 
   function archive(run, block) {
@@ -101,7 +101,7 @@ function initTabAudio() {
     block.upload = run.uploads = upload;
     upload.then(data => {
       if (session === run) showSharedJob(run, data);
-    }, error => finish(run, error.message || 'Kunde inte spara flikljudet.')).finally(() => run.pendingUploads--);
+    }, error => finish(run, error.message || 'Kunde inte spara webbläsarljudet.')).finally(() => run.pendingUploads--);
   }
 
   function publishText(run, block, transcript, sentences = []) {
@@ -221,9 +221,9 @@ function initTabAudio() {
       }
       try {
         await Promise.all([run.localWrites, ...run.textWrites]);
-        if (run.localSaved) message = 'Flikljudet sparades lokalt och finns på startsidan.';
+        if (run.localSaved) message = 'Ljudet från webbläsaren sparades lokalt och finns på startsidan.';
       } catch {
-        message = 'Kunde inte spara hela flikljudet lokalt.';
+        message = 'Kunde inte spara hela webbläsarljudet lokalt.';
       }
     }
     finish(run, message, leaving);
@@ -335,7 +335,7 @@ function initTabAudio() {
       return;
     }
     if (run.stopping) run.drained?.();
-    else report(run, run.received ? 'Lyssnar på flikljudet …' : 'Lyssnar. Första blocket samlas in …');
+    else report(run, run.received ? 'Lyssnar på webbläsarljudet …' : 'Lyssnar. Första blocket samlas in …');
   }
 
   start.onclick = async () => {
@@ -423,7 +423,7 @@ function initTabAudio() {
         data.duration = data.samples.length / context.sampleRate;
         if (run.shared) {
           if (run.pendingUploads >= 3) {
-            finish(run, 'Servern hinner inte ta emot flikljudet. Delningen avslutades.');
+            finish(run, 'Servern hinner inte ta emot webbläsarljudet. Delningen avslutades.');
             return;
           }
           archive(run, data);

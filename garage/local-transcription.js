@@ -319,7 +319,7 @@ async function shareLocalJob(job, progress) {
       }
     }
     const meta = new TextEncoder().encode(JSON.stringify({
-      title: job.title, text: block.transcript || '', bookmarked: block.bookmarked, sentences: block.sentences,
+      title: job.tabRecording ? browserAudioTitle(job.title) : job.title, text: block.transcript || '', bookmarked: block.bookmarked, sentences: block.sentences,
     }));
     const prefix = new ArrayBuffer(4);
     new DataView(prefix).setUint32(0, meta.byteLength, true);
@@ -408,7 +408,7 @@ function initLocalTranscription() {
 
   function showJob(job) {
     localJob = job;
-    document.querySelector('#local-privacy-label').textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
+    document.querySelector('#local-privacy-label').textContent = job.tabRecording ? 'Lokalt webbläsarljud – bara för dig' : 'Lokal · bara för dig';
     save.hidden = false;
     remove.hidden = share.hidden = true;
     feedback.textContent = '';
@@ -416,7 +416,7 @@ function initLocalTranscription() {
     localAudioUrl = URL.createObjectURL(job.audio);
     audio.src = localAudioUrl;
     audio.preload = 'metadata';
-    heading.textContent = 'Lokal fil: ' + job.title;
+    heading.textContent = 'Lokal fil: ' + (job.tabRecording ? browserAudioTitle(job.title) : job.title);
     status.textContent = 'Transkriberingen är klar.';
     transcript.value = job.text;
     copy.hidden = !job.text;

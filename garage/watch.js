@@ -112,7 +112,9 @@ function initWatch() {
   function updateFrame(job, frame, version) {
     frame.title.textContent = job.title;
     frame.panel.classList.toggle('primary', job.primary);
-    frame.status.textContent = (job.primary ? 'Primär · ' : '') + job.status;
+    if (job.channel === 'tab-audio') frame.title.textContent = browserAudioTitle(job.title);
+    const measurements = job.channel === 'youtube' ? youtubeTiming(job.blocks.at(-1), job.is_live) : '';
+    frame.status.textContent = [job.primary ? 'Primär' : '', job.status, measurements].filter(Boolean).join(' · ');
     for (const block of job.blocks) {
       const sentences = block.sentences ? JSON.parse(block.sentences) : [];
       const existing = frame.displayed.get(block.start);
@@ -144,6 +146,7 @@ function initWatch() {
       if (!job.episode_url && job.sources.length) {
         const button = document.createElement('button');
         button.type = 'button';
+        button.className = 'listen';
         button.textContent = '▶ Lyssna';
         button.onclick = () => listen(job, frame, block.start);
         actions.append(button);
@@ -151,6 +154,7 @@ function initWatch() {
       if (hasArchivedAudio(job.channel)) {
         const button = document.createElement('button');
         button.type = 'button';
+        button.className = 'listen';
         button.textContent = '▶ Lyssna';
         button.onclick = () => {
           selectedJob = job.id;
@@ -228,7 +232,7 @@ function initWatch() {
         navigation.replaceChildren(...jobs.map(job => {
           const link = document.createElement('a');
           link.href = '#watch-source-' + job.id;
-          link.textContent = job.title;
+          link.textContent = job.channel === 'tab-audio' ? browserAudioTitle(job.title) : job.title;
           return link;
         }));
       }

@@ -99,6 +99,7 @@ MAX_ACTIVE_JOBS = 3
 active_jobs = {}
 model_lock = threading.Lock()
 model = None
+english_model = None
 inference = threading.Condition()
 waiting_blocks = set()
 inferencing = False
@@ -111,6 +112,7 @@ class ActiveJob:
     status: str = "Startar …"
     is_live: bool | None = None
     sentence_timing: bool = True
+    language: str = "sv"
 
 
 class UnusableBlock(Exception):
@@ -123,15 +125,19 @@ def set_status(job, message):
             job.status = message
 
 
-def get_model():
-    global model
+def get_model(language="sv"):
+    global model, english_model
     with model_lock:
+        if language == "en":
+            if english_model is None:
+                english_model = WhisperModel("base.en", device="cpu", compute_type="int8")
+            return english_model
         if model is None:
             model = WhisperModel(MODEL, device="cpu", compute_type="int8")
         return model
 
 
-def recognize_block(model, samples, job_id, stop, sentence_timing=False):
+def recognize_block(model, samples, job_id, stop, sentence_timing=False, language="sv"):
     global inferencing
     ticket = (time.monotonic_ns(), job_id)
     with inference:
@@ -159,7 +165,10 @@ def recognize_block(model, samples, job_id, stop, sentence_timing=False):
             waiting_blocks.remove(ticket)
             inference.notify_all()
     try:
-        return recognize(model, samples, sentence_timing=True) if sentence_timing else recognize(model, samples)
+        options = {"sentence_timing": True} if sentence_timing else {}
+        if language != "sv":
+            options["language"] = language
+        return recognize(model, samples, **options)
     finally:
         with inference:
             inferencing = False
@@ -281,7 +290,7 @@ def end_shared_tab(db, token, message):
 
 
 def new_tab_job(db, title, part, created):
-    status = "Flikljud delas med redaktionen."
+    status = "Ljud från webbläsare delas med redaktionen."
     return db.execute(
         "INSERT INTO jobs (channel, title, created, updated, status) VALUES (?, ?, ?, ?, ?)",
         (TAB_CHANNEL, f"{title} · del {part + 1}", created, created, status),
@@ -412,8 +421,8 @@ def timed_sentences(segments, duration):
     return sentences
 
 
-def recognize(model, samples, sentence_timing=False):
-    options = dict(language="sv", beam_size=1, vad_filter=True, condition_on_previous_text=False)
+def recognize(model, samples, sentence_timing=False, language="sv"):
+    options = dict(language=language, task="transcribe", beam_size=1, vad_filter=True, condition_on_previous_text=False)
     if sentence_timing:
         try:
             segments, _ = model.transcribe(samples, word_timestamps=True, **options)
@@ -474,35 +483,63 @@ def youtube_media(url):
     media = info.get("url") or ""
     if info.get("has_drm") or urlsplit(media).scheme != "https":
         raise ValueError("YouTube gav inget spelbart ljudspår.")
-    return media, info.get("title") or "YouTube", bool(info.get("is_live"))
+    return (media, info.get("title") or "YouTube", bool(info.get("is_live")),
+            info.get("duration"), (info.get("protocol") or "").startswith("m3u8"))
+
+
+def playback_time(seconds):
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes:02d}:{rest:02d}"
 
 
 def transcribe_youtube(job_id, job, url):
     try:
         set_status(job, "Hämtar ljud från YouTube …")
-        media, title, job.is_live = youtube_media(url)
+        media, title, job.is_live, duration, is_hls = youtube_media(url)
         with sqlite3.connect(DATABASE) as db:
-            db.execute("UPDATE jobs SET title = ? WHERE id = ?", (title, job_id))
+            db.execute("UPDATE jobs SET title = ?, youtube_live = ? WHERE id = ?", (title, job.is_live, job_id))
         if job.stop.is_set():
             return
-        model = get_model()
+        set_status(job, "Laddar den engelska talmodellen …" if job.language == "en" else "Laddar KB-Whisper …")
+        model = get_model("en") if job.language == "en" else get_model()
+        manifest = None
+        if job.is_live and is_hls:
+            try:
+                candidate = media_playlist(media)
+                if timed_segments(candidate):
+                    manifest = candidate
+            except (OSError, ValueError):
+                logging.warning("YouTubes tidsstämplade spellista kunde inte läsas.")
+        if manifest is not None:
+            blocks = stream_timed_svt_blocks(media, manifest, job.stop)
+        else:
+            blocks = ((start, samples, None) for start, samples in stream_svt_blocks(media, job.stop))
         completed = 0
-        with closing(stream_svt_blocks(media, job.stop)) as blocks:
-            for start, samples in blocks:
+        progress = ""
+        with closing(blocks):
+            for start, samples, timestamp in blocks:
                 if job.stop.is_set():
                     break
-                set_status(job, f"Transkriberar YouTube · block {completed + 1} …")
+                set_status(job, f"Transkriberar YouTube · block {completed + 1}{progress} …")
                 began = time.monotonic()
-                result = recognize_block(model, samples, job_id, job.stop, True)
+                options = {"language": job.language} if job.language == "en" else {}
+                result = recognize_block(model, samples, job_id, job.stop, True, **options)
+                elapsed = round(time.monotonic() - began, 1)
                 if job.stop.is_set():
                     break
                 text, sentences = result if isinstance(result, tuple) else (result, None)
+                seconds = len(samples) / SAMPLE_RATE
                 pcm = (np.clip(samples, -1, 32767 / 32768) * 32768).astype("<i2").tobytes()
                 opus = tab_opus(pcm, SAMPLE_RATE)
-                save_block(job_id, start, text, round(time.monotonic() - began, 1),
-                           len(samples) / SAMPLE_RATE, sentences=sentences, opus=opus)
+                delay = round(max(0, time.time() - timestamp - seconds), 1) if timestamp is not None else None
+                save_block(job_id, start, text, elapsed, seconds, delay=delay, sentences=sentences, opus=opus)
                 completed += 1
-        set_status(job, f"YouTube klart · {completed} block." if completed else "YouTube gav inget ljud.")
+                if not job.is_live:
+                    progress = f" · Bearbetat {playback_time(start + seconds)}"
+                    if isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0:
+                        progress += f" av {playback_time(duration)}"
+                set_status(job, f"YouTube · {completed} block{progress}")
+        set_status(job, f"YouTube klart · {completed} block{progress}." if completed else "YouTube gav inget ljud.")
     except ImportError:
         set_status(job, "Installera yt-dlp på servern för att använda YouTube.")
     except Exception as error:
@@ -970,12 +1007,12 @@ class Handler(BaseHTTPRequestHandler):
                     if entry is None:
                         continue
                     blocks = db.execute(
-                        "SELECT start, transcript, duration, delay, music_filtered, bookmarked, audio_start, sentences FROM job_blocks "
+                        "SELECT start, transcript, duration, delay, elapsed, music_filtered, bookmarked, audio_start, sentences FROM job_blocks "
                         "WHERE job_id = ? ORDER BY start DESC LIMIT 60", (job_id,),
                     ).fetchall()
                     payload.append({
                         "id": job_id, "channel": job.channel, "title": entry["title"],
-                        "episode_url": entry["episode_url"], "svt_recording": entry["svt_recording"], "primary": job_id == primary,
+                        "episode_url": entry["episode_url"], "svt_recording": entry["svt_recording"], "is_live": job.is_live, "primary": job_id == primary,
                         "status": job.status, "sources": CHANNELS.get(job.channel, ()),
                         "blocks": [dict(row) for row in reversed(blocks)],
                     })
@@ -1005,6 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
                         "job": dict(job),
                         "active": running is not None,
                         "stopping": running is not None and running.stop.is_set(),
+                        "is_live": running.is_live if running is not None else job["youtube_live"],
                         "status": running.status if running is not None else job["status"],
                         "sources": CHANNELS.get(job["channel"], ()),
                         "episode_url": job["episode_url"],
@@ -1065,7 +1103,12 @@ class Handler(BaseHTTPRequestHandler):
             if not svt_url:
                 self.json_response(400, {"error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."})
                 return
+        language = "sv"
         if channel == YOUTUBE:
+            language = query.get("language", ["sv"])[0]
+            if language not in {"sv", "en"}:
+                self.json_response(400, {"error": "Välj svenska eller engelska."})
+                return
             svt_url = normalize_youtube_url(query.get("url", [""])[0])
             if not svt_url:
                 self.json_response(400, {"error": "Klistra in en HTTPS-länk till en YouTube-video eller livesändning."})
@@ -1079,7 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
                 response, payload = 409, {"error": f"{MAX_ACTIVE_JOBS} källor kör redan."}
             else:
                 now = time.time()
-                job = ActiveJob(channel)
+                job = ActiveJob(channel, language=language)
                 with sqlite3.connect(DATABASE) as db:
                     job_id = db.execute(
                         "INSERT INTO jobs (channel, title, created, updated, status, episode_url) "
@@ -1189,7 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_shared_tab(self, action, query):
         if action == "start":
-            title = query.get("title", [""])[0].strip()[:100] or "Delat flikljud"
+            title = query.get("title", [""])[0].strip()[:100] or "Ljud från webbläsare"
             with lock, sqlite3.connect(DATABASE) as db:
                 if len(active_jobs) >= MAX_ACTIVE_JOBS:
                     self.json_response(409, {"error": "Tre källor kör redan."})
@@ -1200,7 +1243,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.commit()
                 shared_tabs[token] = {"title": title, "created": created, "job": job_id,
                                       "parts": {0: job_id}, "last": -1, "seen": time.monotonic()}
-                active_jobs[job_id] = ActiveJob(TAB_CHANNEL, status="Flikljud delas med redaktionen.", is_live=True)
+                active_jobs[job_id] = ActiveJob(TAB_CHANNEL, status="Ljud från webbläsare delas med redaktionen.", is_live=True)
             self.json_response(201, {"job": job_id, "token": token})
             return
 
@@ -1263,10 +1306,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
         except (ValueError, KeyError, TypeError, OverflowError):
-            self.json_response(400, {"error": "Ogiltigt flikljudsblock."})
+            self.json_response(400, {"error": "Ogiltigt ljudblock från webbläsaren."})
             return
         except (OSError, subprocess.SubprocessError):
-            self.json_response(502, {"error": "Kunde inte spara flikljudet som Opus."})
+            self.json_response(502, {"error": "Kunde inte spara webbläsarljudet som Opus."})
             return
 
         with lock, sqlite3.connect(DATABASE) as db:
@@ -1300,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE job_blocks SET transcript = ?, sentences = ? WHERE job_id = ? AND start = ?",
                                (transcript, json.dumps(sentences, ensure_ascii=False) if sentences else None, job_id, start))
             elif job_id is None:
-                self.json_response(409, {"error": "Flikljudsblock kom i fel ordning."})
+                self.json_response(409, {"error": "Ljudblock från webbläsaren kom i fel ordning."})
                 return
         self.json_response(200, {"job": job_id, "part": part})
 
@@ -1438,6 +1481,8 @@ def init_database(db):
         db.execute("ALTER TABLE jobs ADD COLUMN svt_audio_format TEXT")
     if "bookmarked" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
+    if "youtube_live" not in job_columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN youtube_live INTEGER")
     if "share_key" not in job_columns:
         db.execute("ALTER TABLE jobs ADD COLUMN share_key TEXT")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_share_key ON jobs(share_key)")

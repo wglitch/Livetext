@@ -6,6 +6,7 @@
 <style>
 body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui; }
 header { padding: .4rem 0; }
+.site-nav { display: flex; flex-wrap: wrap; gap: .45rem 1.15rem; }
 #site-byline { margin: -.4rem 0 .75rem; }
 #jobs li.local-job, .local-file-page #local-form, .local-file-page #layout {
   border: 3px solid #111;
@@ -31,7 +32,7 @@ main { grid-column: 1; grid-row: 1; min-width: 0; }
   #sidebar button { padding: .35rem .65rem; }
 }
 button { padding: .55rem .8rem; }
-#blocks button, #blocks a, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
+#blocks button, #blocks a, .watch-feed .listen, .watch-feed .sentence-listen, #transport button { border: 1px solid #aaa; border-radius: 999px; cursor: pointer; }
 #blocks a { display: inline-block; padding: .55rem .8rem; }
 #transport button:disabled { cursor: default; }
 ol { list-style: none; padding: 0; }
@@ -141,8 +142,10 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <header>
   <h1>Livetext</h1>
   <small id="site-byline" hidden>ett verktyg utvecklat av Daniel Wåckner</small>
-  <a href="/sa-gor-du">Så gör du</a>
-  <a id="home-link" href="/" hidden>← Startsida</a>
+  <nav class="site-nav" aria-label="Livetext">
+    <a id="home-link" href="/" hidden>← Startsidan</a>
+    <a href="/sa-gor-du">Så gör du</a>
+  </nav>
 </header>
 <section id="home" hidden>
   <form id="new-job">
@@ -169,10 +172,15 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <div id="youtube-controls" hidden>
       <label for="youtube-url">Länk till YouTube-video eller livesändning</label>
       <input id="youtube-url" type="url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=…">
+      <label for="youtube-language">Språk i YouTube-ljudet</label>
+      <select id="youtube-language">
+        <option value="sv">Svenska</option>
+        <option value="en">Engelska</option>
+      </select>
     </div>
     <a id="browser-source" href="/flikljud" hidden>Välj webbläsarflik</a>
-    <button id="start" type="submit" disabled>Starta</button>
-    <p><a href="/transkribera-ljudfil">Lokal ljudfil</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler</a></p>
+    <button id="start" type="submit" disabled>Transkribera</button>
+    <p><a href="/transkribera-ljudfil">Transkribera lokal ljudfil</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler</a></p>
     <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
@@ -186,7 +194,18 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <section id="guide" hidden>
   <h2>Så gör du</h2>
   <h3>Starta en transkribering</h3>
-  <p>Välj en SR-kanal, klistra in en länk från SVT Play eller YouTube, eller välj Annat ljud (via webbläsare). För webbläsarljud väljer du fliken där ljudet spelas och delar flikens ljud. För en egen fil väljer du Lokal ljudfil.</p>
+  <dl>
+    <dt><strong>SR-kanaler</strong></dt>
+    <dd>Välj en SR-kanal i listan och tryck på <strong>Transkribera</strong>.</dd>
+    <dt><strong>SVT Play</strong></dt>
+    <dd>Öppna sändningen i SVT Play. Högerklicka på playpilen och välj att kopiera länken. På mobilen kan du öppna sändningen och kopiera sidans länk. Klistra in länken i Livetext och tryck på <strong>Transkribera</strong>.</dd>
+    <dt><strong>YouTube</strong></dt>
+    <dd>Kopiera länken från adressfältet eller från Dela och klistra in den i Livetext. Välj svenska eller engelska och tryck på <strong>Transkribera</strong>. Garageservern hämtar ljudet medan jobbet körs, även om du stänger YouTube-fliken.</dd>
+    <dt><strong>Transkribera lokal ljudfil</strong></dt>
+    <dd>Välj en ljudfil på datorn. På iPhone kan du först spara ett röstmemo i Filer. Tryck sedan på <strong>Transkribera</strong>.</dd>
+    <dt><strong>Annat ljud (via webbläsare)</strong></dt>
+    <dd>Öppna ljudkällan i en webbläsarflik, välj den via <strong>Välj flik</strong> i Livetext och se till att flikens ljud delas.</dd>
+  </dl>
   <h3>Hitta och stjärnmärk ett citat</h3>
   <p>Dubbelklicka eller dubbeltryck på en mening. Stjärnan vid blocket markerar hela blocket. Under Visa alla aktiva transkriberingar kan du läsa och stjärnmärka upp till tre jobb samtidigt.</p>
   <h3>Lyssna, klipp och ladda ner</h3>
@@ -215,11 +234,11 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <section id="tab-audio" hidden>
   <h2>Annat ljud (via webbläsare)</h2>
   <p>Öppna ljudet i en annan flik i Chrome eller Edge på datorn. Välj fliken och slå på delning av flikens ljud. Första textblocket kan komma efter drygt 30 sekunder.</p>
-  <p class="privacy">Flikljud och text sparas i den här webbläsaren i upp till 24 timmar. Om du väljer att dela sparas de i stället på Livetext-servern.</p>
+  <p class="privacy">Ljud från webbläsaren och text sparas i den här webbläsaren i upp till 24 timmar. Om du väljer att dela sparas de i stället på Livetext-servern.</p>
   <div><label><input id="tab-audio-share" type="checkbox"> Dela med redaktionen och spara ljud</label></div>
   <div id="tab-audio-share-settings" hidden>
     <label for="tab-audio-title">Namn på det delade jobbet</label>
-    <input id="tab-audio-title" maxlength="100" placeholder="Delat flikljud">
+    <input id="tab-audio-title" maxlength="100" placeholder="Ljud från webbläsare">
     <a id="tab-audio-shared-link" target="_blank" rel="noopener" hidden>Öppna delad transkribering</a>
   </div>
   <label for="tab-audio-language">Språk</label>
@@ -868,7 +887,7 @@ const clipButton = (() => {
     link.href = selectedAudio();
     const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
       .toISOString().replaceAll(':', '-').slice(0, 19);
-    const name = selection.channel === 'youtube' ? 'YouTube' : selection.channel === 'tab-audio' ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
+    const name = selection.channel === 'youtube' ? 'YouTube' : selection.channel === 'tab-audio' ? 'Webblasarljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
     link.download = name + '-' + (selection.relative ? localTime(selection.bounds[0] / selection.rate + selection.origin).replaceAll(':', '-') : timestamp + 'Z') + '.wav';
     link.click();
   };
@@ -1061,6 +1080,17 @@ function hasArchivedAudio(channel) {
   return channel === 'tab-audio' || channel === 'youtube';
 }
 
+function browserAudioTitle(title) {
+  return title.replace(/^(?:Delat flikljud|Flikljud)(?= · |$)/, 'Ljud från webbläsare');
+}
+
+function youtubeTiming(block, isLive) {
+  if (!block || !Number.isFinite(block.elapsed)) return '';
+  const processing = 'Bearbetning senaste blocket ' + block.elapsed + ' s';
+  if (Number.isFinite(block.delay)) return processing + ' · Eftersläpning ' + block.delay + ' s';
+  return isLive ? processing + ' · Eftersläpning saknar tidsunderlag' : processing;
+}
+
 function sourceKind(channel) {
   if (channel === 'tab-audio') return 'tab';
   if (['p1', 'p3', 'ekot-direkt', 'testkanal'].includes(channel) || channel?.startsWith('p4-')) return 'sr';
@@ -1088,7 +1118,7 @@ function updateAvailability() {
   youtubeUrl.disabled = source !== 'youtube';
   document.querySelector('#browser-source').hidden = source !== 'tab-audio';
   start.hidden = source === 'tab-audio';
-  start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
+  start.textContent = existing ? 'Öppna transkriberingen' : 'Transkribera';
   start.disabled = channel.disabled ||
     (!existing && full);
 
@@ -1122,12 +1152,13 @@ async function refreshHome() {
     const kind = job.local ? 'local' : sourceKind(job.channel);
     if (kind) row.classList.add(kind + '-job');
     row.classList.toggle('active-job', job.ended === null);
-    link.textContent = job.local ? 'Lokal fil: ' + job.title : job.title;
+    const title = job.tabRecording || job.channel === 'tab-audio' ? browserAudioTitle(job.title) : job.title;
+    link.textContent = job.local ? 'Lokal fil: ' + title : title;
     const time = document.createElement('small');
     time.textContent = clock.format(job.created * 1000) + ' · ' +
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
     const details = document.createElement('small');
-    if (job.local) details.textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
+    if (job.local) details.textContent = job.tabRecording ? 'Lokalt webbläsarljud – bara för dig' : 'Lokal · bara för dig';
     else if (job.channel === 'tab-audio') details.textContent = job.share_key ? job.status : 'Delat webbläsarljud · ' + job.status;
     else if (job.ended !== null) details.textContent = job.status;
     row.append(link, time, details);
@@ -1245,11 +1276,12 @@ async function refreshJob() {
   document.body.classList.toggle('tab-file-page', kind === 'tab');
   document.body.classList.toggle('sr-file-page', kind === 'sr');
   document.body.classList.toggle('recording', state.active);
-  viewTitle = state.job.title;
+  viewTitle = state.job.channel === 'tab-audio' ? browserAudioTitle(state.job.title) : state.job.title;
   heading.textContent = viewTitle;
   stop.hidden = !state.active;
   stop.disabled = !state.active || state.stopping;
-  status.textContent = state.status;
+  const measurements = state.job.channel === 'youtube' ? youtubeTiming(state.blocks.at(-1), state.is_live) : '';
+  status.textContent = [state.status, measurements].filter(Boolean).join(' · ');
   renderJobBlocks(state, version);
   jobPollDelay = state.active ? 3000 : 5000;
   return true;
@@ -1487,7 +1519,9 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     }
     const timing = document.createElement('small');
     timing.textContent = 'Bearbetning ' + block.elapsed + ' s';
-    if (state.episode_url) timing.textContent += ' · Ljud ' + block.duration + ' s';
+    if (state.job?.channel === 'youtube') {
+      if (Number.isFinite(block.delay)) timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
+    } else if (state.episode_url) timing.textContent += ' · Ljud ' + block.duration + ' s';
     else timing.textContent += ' · Eftersläpning ' + block.delay + ' s';
     const actions = document.createElement('div');
     actions.className = 'block-actions';
@@ -1564,6 +1598,7 @@ document.querySelector('#new-job').onsubmit = async event => {
       query.set('mode', document.querySelector('#svt-mode').value);
     } else if (selectedChannel() === 'youtube') {
       query.set('url', youtubeUrl.value.trim());
+      query.set('language', document.querySelector('#youtube-language').value);
     }
     const response = await fetch('/start?' + query, {
       method: 'POST', headers: {'X-Livetext': '1'},
