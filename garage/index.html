@@ -11,7 +11,9 @@ header { padding: .4rem 0; }
 .site-nav { display: flex; flex-wrap: wrap; gap: .45rem 1.15rem; }
 #dictation { max-width: 46rem; }
 #dictation-text { display: block; box-sizing: border-box; width: 100%; margin: .25rem 0 .6rem; font: inherit; }
-#site-byline { margin: -.4rem 0 .75rem; }
+.site-title { display: flex; align-items: flex-start; gap: .65rem; margin: .65rem 0 .75rem; }
+.site-title-icon { flex: none; }
+.site-title h1 { margin: 0; line-height: 48px; }
 #jobs li.local-job, .local-file-page #local-form, .local-file-page #layout {
   border: 3px solid #111;
   border-radius: .9rem;
@@ -144,8 +146,13 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #sentence-help { margin: .25rem 0; }
 </style>
 <header>
-  <h1>Livetext</h1>
-  <small id="site-byline" hidden>Utvecklad av Daniel Wåckner med stöd av Codex.</small>
+  <div class="site-title">
+    <img class="site-title-icon" src="/livetext-icon-180.png" width="48" height="48" alt="">
+    <div>
+      <h1>Livetext</h1>
+      <small id="site-byline" hidden>Utvecklad av Daniel Wåckner med stöd av Codex.</small>
+    </div>
+  </div>
   <nav class="site-nav" aria-label="Livetext">
     <a id="home-link" href="/" hidden>← Startsidan</a>
     <a href="/sa-gor-du">Så gör du</a>
