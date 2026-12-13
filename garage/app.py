@@ -69,8 +69,9 @@ P4_CHANNELS = (
     ("p4-ostergotland", "P4 Östergötland", "p4ostg", 222),
 )
 SVT_TEST = "svt-test"
+YOUTUBE = "youtube"
 CHANNEL_LABELS = {"p1": "P1", "p3": "P3", "ekot-direkt": "Ekot sänder direkt",
-                  SVT_TEST: "SVT Play", "testkanal": "Testkanal"}
+                  SVT_TEST: "SVT Play", YOUTUBE: "YouTube", "testkanal": "Testkanal"}
 for channel, label, slug, sr_id in P4_CHANNELS:
     CHANNEL_LABELS[channel] = label
     CHANNELS[channel] = (
@@ -78,7 +79,7 @@ for channel, label, slug, sr_id in P4_CHANNELS:
         f"https://sverigesradio.se/topsy/direkt/srapi/{sr_id}.hls",
     )
 CHANNELS["testkanal"] = CHANNELS["p3"]
-CHANNELS[SVT_TEST] = ()
+CHANNELS[SVT_TEST] = CHANNELS[YOUTUBE] = ()
 MODEL = os.environ.get("LIVETEXT_MODEL", "KBLab/kb-whisper-base")
 DATABASE = Path(os.environ.get("LIVETEXT_DB", "data/livetext.sqlite3"))
 PASSWORD = os.environ.get("LIVETEXT_PASSWORD", "")
@@ -287,10 +288,10 @@ def new_tab_job(db, title, part, created):
     ).lastrowid
 
 
-def tab_opus(pcm):
+def tab_opus(pcm, rate=TAB_RATE):
     return subprocess.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(TAB_RATE),
-         "-ac", "1", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "68k", "-vbr", "constrained", "-f", "ogg", "pipe:1"],
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(rate),
+         "-ac", "1", "-i", "pipe:0", "-ar", str(TAB_RATE), "-c:a", "libopus", "-b:a", "68k", "-vbr", "constrained", "-f", "ogg", "pipe:1"],
         input=pcm, capture_output=True, check=True, timeout=15,
     ).stdout
 
@@ -333,6 +334,7 @@ def tab_wav(db, job_id, block, window):
 
 def prune(db):
     cutoff = time.time() - RETENTION
+    db.execute("DELETE FROM local_share WHERE updated < ?", (cutoff,))
     db.execute("DELETE FROM job_blocks WHERE (job_id, start) IN (SELECT job_id, start FROM tab_audio WHERE captured < ?)", (cutoff,))
     db.execute("DELETE FROM tab_audio WHERE captured < ?", (cutoff,))
     db.execute("DELETE FROM job_blocks WHERE saved_at < ?", (cutoff,))
@@ -438,6 +440,74 @@ def normalize_svt_url(value):
             or not re.fullmatch(r"/video/[A-Za-z0-9]+(?:/[\w%-]+)*/?", url.path)):
         return None
     return "https://www.svtplay.se" + url.path
+
+
+def normalize_youtube_url(value):
+    try:
+        url = urlsplit(value.strip())
+    except ValueError:
+        return None
+    if url.scheme != "https":
+        return None
+    host = url.netloc.lower()
+    parts = url.path.strip("/").split("/")
+    if host == "youtu.be" and len(parts) == 1:
+        video = parts[0]
+    elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+        if parts == ["watch"]:
+            video = parse_qs(url.query).get("v", [""])[0]
+        elif len(parts) == 2 and parts[0] in {"live", "shorts"}:
+            video = parts[1]
+        else:
+            return None
+    else:
+        return None
+    return "https://www.youtube.com/watch?v=" + video if re.fullmatch(r"[A-Za-z0-9_-]{11}", video) else None
+
+
+def youtube_media(url):
+    from yt_dlp import YoutubeDL
+
+    with YoutubeDL({"format": "bestaudio/best", "noplaylist": True, "quiet": True,
+                    "socket_timeout": 15, "retries": 1, "cachedir": False}) as extractor:
+        info = extractor.extract_info(url, download=False, ie_key="Youtube")
+    media = info.get("url") or ""
+    if info.get("has_drm") or urlsplit(media).scheme != "https":
+        raise ValueError("YouTube gav inget spelbart ljudspår.")
+    return media, info.get("title") or "YouTube", bool(info.get("is_live"))
+
+
+def transcribe_youtube(job_id, job, url):
+    try:
+        set_status(job, "Hämtar ljud från YouTube …")
+        media, title, job.is_live = youtube_media(url)
+        with sqlite3.connect(DATABASE) as db:
+            db.execute("UPDATE jobs SET title = ? WHERE id = ?", (title, job_id))
+        if job.stop.is_set():
+            return
+        model = get_model()
+        completed = 0
+        with closing(stream_svt_blocks(media, job.stop)) as blocks:
+            for start, samples in blocks:
+                if job.stop.is_set():
+                    break
+                set_status(job, f"Transkriberar YouTube · block {completed + 1} …")
+                began = time.monotonic()
+                result = recognize_block(model, samples, job_id, job.stop, True)
+                if job.stop.is_set():
+                    break
+                text, sentences = result if isinstance(result, tuple) else (result, None)
+                pcm = (np.clip(samples, -1, 32767 / 32768) * 32768).astype("<i2").tobytes()
+                opus = tab_opus(pcm, SAMPLE_RATE)
+                save_block(job_id, start, text, round(time.monotonic() - began, 1),
+                           len(samples) / SAMPLE_RATE, sentences=sentences, opus=opus)
+                completed += 1
+        set_status(job, f"YouTube klart · {completed} block." if completed else "YouTube gav inget ljud.")
+    except ImportError:
+        set_status(job, "Installera yt-dlp på servern för att använda YouTube.")
+    except Exception as error:
+        logging.warning("YouTube kunde inte läsas: %s", error)
+        set_status(job, "Kunde inte läsa ljudet från YouTube. Prova Annat ljud (via webbläsare).")
 
 
 def svt_info(url):
@@ -712,7 +782,7 @@ def transcribe_svt(job_id, job, url, full_program=False):
         set_status(job, "SVT-testet misslyckades. Se serverloggen för detaljer.")
 
 
-def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None, sentences=None):
+def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, music_filtered=False, audio_start=None, sentences=None, opus=None):
     with sqlite3.connect(DATABASE) as db:
         db.execute(
             "INSERT INTO job_blocks (job_id, start, transcript, elapsed, duration, delay, music_filtered, audio_start, saved_at, sentences) "
@@ -721,6 +791,8 @@ def save_block(job_id, start, transcript, elapsed, duration=30, delay=None, musi
              json.dumps(sentences, ensure_ascii=False) if sentences else None),
         )
         db.execute("UPDATE jobs SET updated = ? WHERE id = ?", (time.time(), job_id))
+        if opus is not None:
+            db.execute("INSERT INTO tab_audio VALUES (?, ?, ?, ?)", (job_id, start, time.time(), opus))
 
 
 def transcribe_radio(job_id, job):
@@ -792,6 +864,8 @@ def run_job(job_id, job, svt_url, full_program):
     try:
         if job.channel == SVT_TEST:
             transcribe_svt(job_id, job, svt_url, full_program)
+        elif job.channel == YOUTUBE:
+            transcribe_youtube(job_id, job, svt_url)
         else:
             transcribe_radio(job_id, job)
     except ImportError:
@@ -810,8 +884,30 @@ def run_job(job_id, job, svt_url, full_program):
 
 class Handler(BaseHTTPRequestHandler):
     def send_body(self, code, content_type, body, content_security_policy=None, audio_start=None):
+        range_header = self.headers.get("Range") if code == 200 and content_type == "audio/wav" and self.command == "GET" else None
+        total = len(body)
+        content_range = None
+        if range_header:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+            if match and (match[1] or match[2]) and len(range_header) < 70:
+                first = int(match[1]) if match[1] else max(0, total - int(match[2]))
+                last = min(total - 1, int(match[2])) if match[1] and match[2] else total - 1
+                if first <= last:
+                    body = body[first:last + 1]
+                    content_range = f"bytes {first}-{last}/{total}"
+                    code = 206
+            if content_range is None:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         self.send_response(code)
         self.send_header("Content-Type", content_type)
+        if content_type == "audio/wav" and self.command == "GET":
+            self.send_header("Accept-Ranges", "bytes")
+        if content_range is not None:
+            self.send_header("Content-Range", content_range)
         if content_security_policy:
             self.send_header("Content-Security-Policy", content_security_policy)
         self.send_header("Cache-Control", "no-store")
@@ -840,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         request = urlsplit(self.path)
-        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning", "/flikljud"):
+        if request.path in ("/", "/transkribera-ljudfil", "/jamfor-ljudfiler", "/bevakning", "/flikljud", "/sa-gor-du"):
             policy = None
             if request.path in ("/transkribera-ljudfil", "/jamfor-ljudfiler", "/flikljud"):
                 policy = (
@@ -868,18 +964,18 @@ class Handler(BaseHTTPRequestHandler):
                 primary = next((job_id for job_id, job in active_jobs.items() if not job.stop.is_set() and job.channel != TAB_CHANNEL), None)
                 payload = []
                 for job_id, job in active_jobs.items():
-                    if job.stop.is_set() or (job.channel == SVT_TEST and not job.is_live):
+                    if job.stop.is_set():
                         continue
-                    entry = db.execute("SELECT title, episode_url FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                    entry = db.execute("SELECT title, episode_url, svt_recording FROM jobs WHERE id = ?", (job_id,)).fetchone()
                     if entry is None:
                         continue
                     blocks = db.execute(
-                        "SELECT start, transcript, duration, delay, music_filtered, bookmarked, audio_start FROM job_blocks "
+                        "SELECT start, transcript, duration, delay, music_filtered, bookmarked, audio_start, sentences FROM job_blocks "
                         "WHERE job_id = ? ORDER BY start DESC LIMIT 60", (job_id,),
                     ).fetchall()
                     payload.append({
                         "id": job_id, "channel": job.channel, "title": entry["title"],
-                        "episode_url": entry["episode_url"], "primary": job_id == primary,
+                        "episode_url": entry["episode_url"], "svt_recording": entry["svt_recording"], "primary": job_id == primary,
                         "status": job.status, "sources": CHANNELS.get(job.channel, ()),
                         "blocks": [dict(row) for row in reversed(blocks)],
                     })
@@ -929,6 +1025,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         query = parse_qs(request.query)
+        if request.path == "/share-local":
+            self.share_local(query)
+            return
         if request.path.startswith("/shared-tab/"):
             self.handle_shared_tab(request.path.removeprefix("/shared-tab/"), query)
             return
@@ -966,6 +1065,11 @@ class Handler(BaseHTTPRequestHandler):
             if not svt_url:
                 self.json_response(400, {"error": "Klistra in en HTTPS-länk till ett avsnitt på SVT Play."})
                 return
+        if channel == YOUTUBE:
+            svt_url = normalize_youtube_url(query.get("url", [""])[0])
+            if not svt_url:
+                self.json_response(400, {"error": "Klistra in en HTTPS-länk till en YouTube-video eller livesändning."})
+                return
         with lock:
             same_channel = next((job_id for job_id, job in active_jobs.items()
                                  if job.channel == channel), None)
@@ -989,6 +1093,88 @@ class Handler(BaseHTTPRequestHandler):
                 ).start()
                 response, payload = 201, {"job": job_id}
         self.json_response(response, payload)
+
+    def share_local(self, query):
+        key = query.get("key", [""])[0]
+        if not re.fullmatch(r"[a-f0-9-]{36}", key):
+            self.json_response(400, {"error": "Ogiltig delning."})
+            return
+        try:
+            if query.get("finish") == ["1"]:
+                count = int(query.get("count", [""])[0])
+                if count < 1:
+                    raise ValueError
+                now = time.time()
+                with sqlite3.connect(DATABASE) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    existing = db.execute("SELECT id FROM jobs WHERE share_key = ?", (key,)).fetchone()
+                    if existing:
+                        job_id = existing[0]
+                    else:
+                        staged = db.execute("SELECT COUNT(*), MAX(start), MIN(title) FROM local_share WHERE share_key = ?",
+                                            (key,)).fetchone()
+                        if staged[:2] != (count, (count - 1) * BLOCK_SECONDS):
+                            self.json_response(409, {"error": "Både text och ljud måste vara uppladdade för att jobbet ska delas."})
+                            return
+                        job_id = db.execute(
+                            "INSERT INTO jobs (channel,title,created,updated,ended,status,share_key) VALUES (?,?,?,?,?,?,?)",
+                            (TAB_CHANNEL, staged[2], now, now, now, "Delat från ett lokalt jobb", key),
+                        ).lastrowid
+                        db.execute("INSERT INTO job_blocks (job_id,start,duration,transcript,bookmarked,sentences,saved_at) "
+                                   "SELECT ?,start,duration,transcript,bookmarked,sentences,? FROM local_share WHERE share_key = ?",
+                                   (job_id, now, key))
+                        db.execute("INSERT INTO tab_audio SELECT ?,start,?,opus FROM local_share WHERE share_key = ?",
+                                   (job_id, now, key))
+                        db.execute("DELETE FROM local_share WHERE share_key = ?", (key,))
+                self.json_response(200, {"job": job_id})
+                return
+
+            start = int(query.get("start", [""])[0])
+            length = int(self.headers.get("Content-Length", "0"))
+            if start < 0 or start % BLOCK_SECONDS:
+                raise ValueError
+            if not 6 <= length <= TAB_RATE * BLOCK_SECONDS * 2 + 64004:
+                raise ValueError
+            size = int.from_bytes(self.rfile.read(4), "little")
+            if not 2 <= size <= 64000 or not 0 < length - 4 - size <= TAB_RATE * BLOCK_SECONDS * 2:
+                raise ValueError
+            meta = json.loads(self.rfile.read(size))
+            pcm = self.rfile.read(length - 4 - size)
+            if len(pcm) != length - 4 - size or len(pcm) % 2:
+                raise ValueError
+            title, transcript = meta["title"].strip()[:150], meta["text"]
+            if not title or not isinstance(transcript, str):
+                raise ValueError
+            duration = len(pcm) / (TAB_RATE * 2)
+            sentences = []
+            for item in meta.get("sentences") or []:
+                offset, end = item["offset"], item.get("end")
+                if offset is not None and not 0 <= float(offset) < duration:
+                    raise ValueError
+                if end is not None and (offset is None or not float(offset) < float(end) <= duration + .01):
+                    raise ValueError
+                if not isinstance(item["text"], str):
+                    raise ValueError
+                sentences.append({"text": item["text"], "offset": float(offset) if offset is not None else None,
+                                  "end": min(float(end), duration) if end is not None else None,
+                                  "paragraph": bool(item.get("paragraph")), "bookmarked": bool(item.get("bookmarked"))})
+            opus = tab_opus(pcm)
+            with sqlite3.connect(DATABASE) as db:
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM jobs WHERE share_key = ?", (key,)).fetchone():
+                    db.execute("INSERT INTO local_share VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(share_key,start) DO UPDATE SET "
+                               "title=excluded.title,duration=excluded.duration,transcript=excluded.transcript,"
+                               "bookmarked=excluded.bookmarked,sentences=excluded.sentences,opus=excluded.opus,updated=excluded.updated",
+                               (key, start, title, duration, transcript, int(bool(meta.get("bookmarked"))),
+                                json.dumps(sentences, ensure_ascii=False) if sentences else None, opus, time.time()))
+        except (ValueError, KeyError, AttributeError, TypeError, OverflowError):
+            self.json_response(400, {"error": "Kunde inte läsa det lokala ljudet eller texten."})
+            return
+        except (OSError, sqlite3.Error, subprocess.SubprocessError):
+            logging.exception("Lokal delning misslyckades")
+            self.json_response(502, {"error": "Servern kunde inte spara det lokala jobbet."})
+            return
+        self.json_response(200, {})
 
     def send_tab_audio(self, query):
         try:
@@ -1252,6 +1438,12 @@ def init_database(db):
         db.execute("ALTER TABLE jobs ADD COLUMN svt_audio_format TEXT")
     if "bookmarked" not in block_columns:
         db.execute("ALTER TABLE job_blocks ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
+    if "share_key" not in job_columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN share_key TEXT")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_share_key ON jobs(share_key)")
+    db.execute("CREATE TABLE IF NOT EXISTS local_share (share_key TEXT NOT NULL, start INTEGER NOT NULL, "
+               "title TEXT NOT NULL, duration REAL NOT NULL, transcript TEXT NOT NULL, bookmarked INTEGER NOT NULL, "
+               "sentences TEXT, opus BLOB NOT NULL, updated REAL NOT NULL, PRIMARY KEY (share_key,start))")
     db.execute("UPDATE jobs SET ended = updated, status = 'Avbruten vid omstart' WHERE ended IS NULL")
     columns = {row[1] for row in db.execute("PRAGMA table_info(blocks)")}
     if columns:

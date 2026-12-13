@@ -276,6 +276,58 @@ function playLocalBlock(block) {
   });
 }
 
+async function shareLocalJob(job, progress) {
+  const rate = 48000;
+  let decoded;
+  if (!job.tabRecording) {
+    const context = new AudioContext();
+    try {
+      decoded = await context.decodeAudioData(await job.audio.arrayBuffer());
+    } finally {
+      await context.close();
+    }
+  }
+
+  async function send(query, body) {
+    const response = await fetch('/share-local?' + new URLSearchParams({key: job.id, ...query}), {
+      method: 'POST', headers: {'X-Livetext': '1'}, body,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || 'Kunde inte dela jobbet.');
+    }
+    return response.json();
+  }
+
+  for (const [index, block] of job.blocks.entries()) {
+    progress(index + 1, job.blocks.length);
+    let pcm;
+    if (job.tabRecording) {
+      const offset = 44 + block.start * rate * 2;
+      pcm = job.audio.slice(offset, offset + Math.round(block.duration * rate) * 2);
+    } else {
+      const offline = new OfflineAudioContext(1, Math.round(block.duration * rate), rate);
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.connect(offline.destination);
+      source.start(0, block.start, block.duration);
+      const samples = (await offline.startRendering()).getChannelData(0);
+      pcm = new ArrayBuffer(samples.length * 2);
+      const view = new DataView(pcm);
+      for (let frame = 0; frame < samples.length; frame++) {
+        view.setInt16(frame * 2, Math.max(-32768, Math.min(32767, Math.round(samples[frame] * 32768))), true);
+      }
+    }
+    const meta = new TextEncoder().encode(JSON.stringify({
+      title: job.title, text: block.transcript || '', bookmarked: block.bookmarked, sentences: block.sentences,
+    }));
+    const prefix = new ArrayBuffer(4);
+    new DataView(prefix).setUint32(0, meta.byteLength, true);
+    await send({start: block.start}, new Blob([prefix, meta, pcm]));
+  }
+  return send({finish: 1, count: job.blocks.length});
+}
+
 function initLocalTranscription() {
   const form = document.querySelector('#local-form');
   const fileInput = document.querySelector('#local-file');
@@ -286,6 +338,30 @@ function initLocalTranscription() {
   const actions = document.querySelector('#local-actions');
   const save = document.querySelector('#local-save');
   const remove = document.querySelector('#local-delete');
+  const share = document.querySelector('#local-share');
+  const confirmShare = document.querySelector('#local-share-confirm');
+  document.querySelector('#local-share-cancel').onclick = () => confirmShare.close();
+  share.onclick = () => confirmShare.showModal();
+  document.querySelector('#local-share-submit').onclick = async () => {
+    confirmShare.close();
+    const job = localJob;
+    share.disabled = remove.disabled = true;
+    feedback.textContent = 'Förbereder ljudet för delning …';
+    try {
+      const result = await shareLocalJob(job, (part, total) => {
+        feedback.textContent = 'Delar ljud och text · block ' + part + ' av ' + total + ' …';
+      });
+      if (localJob !== job) return;
+      const link = document.createElement('a');
+      link.href = '/?job=' + result.job;
+      link.textContent = 'Öppna den delade transkriberingen';
+      feedback.replaceChildren('Ljud och text har delats. ', link);
+    } catch (error) {
+      if (localJob === job) feedback.textContent = error.message || 'Kunde inte dela jobbet.';
+    } finally {
+      share.disabled = remove.disabled = false;
+    }
+  };
   const copy = document.querySelector('#local-copy');
   const feedback = document.querySelector('#local-feedback');
   const transcript = document.querySelector('#local-copy-text');
@@ -321,6 +397,7 @@ function initLocalTranscription() {
   function showSaved() {
     save.hidden = true;
     remove.hidden = false;
+    share.hidden = !localJob.blocks.length || localJob.blocks.some(block => block.pendingTranscript);
     status.textContent = 'Sparad lokalt till ' + clock.format(localJob.expires) + '.';
     const {id, expires} = localJob;
     localExpiryTimer = setTimeout(() => {
@@ -333,7 +410,7 @@ function initLocalTranscription() {
     localJob = job;
     document.querySelector('#local-privacy-label').textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
     save.hidden = false;
-    remove.hidden = true;
+    remove.hidden = share.hidden = true;
     feedback.textContent = '';
     transcript.hidden = true;
     localAudioUrl = URL.createObjectURL(job.audio);

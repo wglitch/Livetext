@@ -40,7 +40,7 @@ function initWatch() {
       listen.href = job.episode_url;
       listen.target = '_blank';
       listen.rel = 'noopener';
-      listen.textContent = 'Lyssna i SVT Play';
+      listen.textContent = job.channel === 'youtube' ? 'Öppna på YouTube' : 'Lyssna i SVT Play';
       listen.onclick = () => {
         requestedTime = null;
         audio.pause();
@@ -85,26 +85,60 @@ function initWatch() {
     row.star.setAttribute('aria-pressed', String(marked));
   }
 
+  function renderSentences(job, frame, row, block, sentences) {
+    renderSentenceControls(row, block.start, sentences, {
+      feedback: frame.bookmarkFeedback,
+      save: (marked, index) => setSharedBookmark(job.id, block.start, marked, index),
+      play(span, sentence) {
+        const offset = sentence.offset ?? 0;
+        if (hasArchivedAudio(job.channel)) {
+          selectedJob = job.id;
+          displayed.clear();
+          return playSavedTab(job.id, block.start, offset);
+        }
+        if (job.channel === 'svt-test') {
+          selectedJob = job.id;
+          displayed.clear();
+          return playSvtSentence(job.id, block, offset);
+        }
+        listen(job, frame, span.blockStart);
+      },
+      update(span) {
+        queueSentencePlaybackLayout(span.parentElement);
+      },
+    });
+  }
+
   function updateFrame(job, frame, version) {
     frame.title.textContent = job.title;
     frame.panel.classList.toggle('primary', job.primary);
     frame.status.textContent = (job.primary ? 'Primär · ' : '') + job.status;
     for (const block of job.blocks) {
+      const sentences = block.sentences ? JSON.parse(block.sentences) : [];
       const existing = frame.displayed.get(block.start);
       if (existing) {
-        if (job.channel === 'tab-audio') updateSharedBlockTranscript(existing, block);
+        if (!existing.sentences && sentences.length) renderSentences(job, frame, existing, block, sentences);
+        else if (!existing.sentences && hasArchivedAudio(job.channel)) updateSharedBlockTranscript(existing, block);
+        if (version === bookmarkVersion) existing.sentences?.forEach((span, index) => {
+          if (span.getAttribute('aria-busy') === 'true') return;
+          const marked = String(Boolean(sentences[index]?.bookmarked));
+          if (span.getAttribute('aria-pressed') === marked) return;
+          span.setAttribute('aria-pressed', marked);
+          queueSentencePlaybackLayout(span.parentElement);
+        });
         if (version === bookmarkVersion && !existing.star.disabled) mark(existing, Boolean(block.bookmarked));
         continue;
       }
       const row = document.createElement('li');
       const time = document.createElement('small');
-      time.textContent = job.episode_url || job.channel === 'tab-audio' ? localTime(block.start) : clock.format(block.start * 1000);
+      time.textContent = job.episode_url || hasArchivedAudio(job.channel) ? localTime(block.start) : clock.format(block.start * 1000);
 
-      const text = document.createElement('p');
+      const text = document.createElement(hasArchivedAudio(job.channel) || sentences.length ? 'div' : 'p');
       text.textContent = block.music_filtered ? 'Musik filtrerad.' : block.transcript || 'Inget tal identifierades.';
-      if (job.channel === 'tab-audio') text.textContent = sharedBlockTranscript(block);
+      if (hasArchivedAudio(job.channel)) text.textContent = sharedBlockTranscript(block);
       row.transcript = text;
       row.append(time, text);
+      if (sentences.length) renderSentences(job, frame, row, block, sentences);
       const actions = document.createElement('div');
       actions.className = 'block-actions';
       if (!job.episode_url && job.sources.length) {
@@ -114,7 +148,7 @@ function initWatch() {
         button.onclick = () => listen(job, frame, block.start);
         actions.append(button);
       }
-      if (job.channel === 'tab-audio') {
+      if (hasArchivedAudio(job.channel)) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '▶ Lyssna';
@@ -125,7 +159,7 @@ function initWatch() {
         };
         actions.append(button);
       }
-      if (job.channel === 'tab-audio' || Number.isFinite(block.audio_start) || (!job.episode_url && job.sources.length)) {
+      if (hasArchivedAudio(job.channel) || Number.isFinite(block.audio_start) || job.svt_recording || (!job.episode_url && job.sources.length)) {
         actions.append(clipButton(job.id, block.start, job.channel, row, block.audio_start, block.duration));
       }
       const star = document.createElement('button');
@@ -198,7 +232,7 @@ function initWatch() {
           return link;
         }));
       }
-      message.textContent = jobs.length ? '' : 'Inga livesändningar pågår. Starta en källa från startsidan.';
+      message.textContent = jobs.length ? '' : 'Inga transkriberingar pågår. Starta en källa från startsidan.';
       updatePlayingBlock();
     } catch {
       message.textContent = 'Kunde inte uppdatera bevakningen. Försöker igen …';

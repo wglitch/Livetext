@@ -430,7 +430,10 @@ function initTabAudio() {
         } else {
           archiveLocal(run, data);
         }
-        if (run.stopping && data.duration < 0.5) return;
+        if (run.stopping && data.duration < 0.5) {
+          publishText(run, data, '');
+          return;
+        }
         if (run.queue.length === 3) {
           const dropped = run.queue.shift();
           publishText(run, dropped, 'Transkriberingen hoppades över. Ljudet finns sparat.');

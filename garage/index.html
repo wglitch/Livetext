@@ -17,6 +17,8 @@ header { padding: .4rem 0; }
 .local-file-page #blocks li[aria-current="true"] { color: CanvasText; }
 #layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.5rem; align-items: start; }
 #sidebar { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; z-index: 1; background: Canvas; border: 1px solid #aaa; border-radius: .9rem; padding: .8rem; }
+#source-choices { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin-bottom: .65rem; }
+#position { width: 100%; margin: .25rem 0; }
 #channel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 #svt-url { box-sizing: border-box; width: 100%; margin-top: .25rem; }
 #channel { max-width: 100%; }
@@ -94,6 +96,7 @@ small { display: block; }
 .watch-frame h3 { margin: 0; overflow-wrap: anywhere; }
 .watch-frame header p { margin: .25rem 0; }
 .watch-feed { max-height: min(58vh, 37rem); overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
+.watch-feed .sentence-paragraph { margin-left: 1.6rem; }
 .watch-feed p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .watch-feed li[aria-current="true"] { background: color-mix(in srgb, Canvas 85%, #188044); }
 .watch-feed li.bookmarked { border-color: #bd890e; }
@@ -128,8 +131,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 #tab-audio-recording { font-weight: 700; color: #9e1d1d; }
 #tab-audio-leave { max-width: min(28rem, calc(100vw - 3rem)); border-radius: .75rem; }
 #tab-audio-leave::backdrop { background: #0007; }
-#blocks .sentence-paragraph { position: relative; }
-#blocks .sentence-listen { position: absolute; right: calc(100% + .15rem); width: 1.45rem; height: 1.45rem; padding: 0; background: Canvas; font: .75rem/1 system-ui; }
+.sentence-paragraph { position: relative; }
+#blocks .sentence-listen, .watch-feed .sentence-listen { position: absolute; right: calc(100% + .15rem); width: 1.45rem; height: 1.45rem; padding: 0; background: Canvas; font: .75rem/1 system-ui; }
 .sentence { cursor: pointer; touch-action: manipulation; border-radius: .2rem; }
 .sentence[aria-pressed="true"] { color: #242014; background: #ffe189; }
 .sentence:focus-visible { outline: 2px solid #806000; outline-offset: 2px; }
@@ -138,15 +141,21 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <header>
   <h1>Livetext</h1>
   <small id="site-byline" hidden>ett verktyg utvecklat av Daniel Wåckner</small>
+  <a href="/sa-gor-du">Så gör du</a>
   <a id="home-link" href="/" hidden>← Startsida</a>
 </header>
 <section id="home" hidden>
   <form id="new-job">
     <h2>Starta en transkribering</h2>
+    <div id="source-choices" role="group" aria-label="Ljudkälla">
+      <label><input type="radio" name="source" value="sr" checked> SR-kanaler</label>
+      <label><input type="radio" name="source" value="svt-test"> SVT Play</label>
+      <label><input type="radio" name="source" value="youtube"> YouTube</label>
+      <label><input type="radio" name="source" value="tab-audio"> Annat ljud (via webbläsare)</label>
+    </div>
     <div id="channel-controls">
-      <label for="channel">Källa</label>
+      <label for="channel">SR-kanal</label>
       <select id="channel" disabled></select>
-      <button id="start" type="submit" disabled>Starta</button>
     </div>
     <div id="svt-controls" hidden>
       <label for="svt-url">Länk till livesändning eller avsnitt på SVT Play</label>
@@ -157,6 +166,13 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
         <option value="sample">Snabbprov</option>
       </select>
     </div>
+    <div id="youtube-controls" hidden>
+      <label for="youtube-url">Länk till YouTube-video eller livesändning</label>
+      <input id="youtube-url" type="url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=…">
+    </div>
+    <a id="browser-source" href="/flikljud" hidden>Välj webbläsarflik</a>
+    <button id="start" type="submit" disabled>Starta</button>
+    <p><a href="/transkribera-ljudfil">Lokal ljudfil</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler</a></p>
     <small id="slots"></small>
     <p id="home-status" role="status"></p>
   </form>
@@ -166,6 +182,17 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <p id="empty-jobs" hidden>Inga transkriberingar att visa.</p>
     <ol id="jobs"></ol>
   </section>
+</section>
+<section id="guide" hidden>
+  <h2>Så gör du</h2>
+  <h3>Starta en transkribering</h3>
+  <p>Välj en SR-kanal, klistra in en länk från SVT Play eller YouTube, eller välj Annat ljud (via webbläsare). För webbläsarljud väljer du fliken där ljudet spelas och delar flikens ljud. För en egen fil väljer du Lokal ljudfil.</p>
+  <h3>Hitta och stjärnmärk ett citat</h3>
+  <p>Dubbelklicka eller dubbeltryck på en mening. Stjärnan vid blocket markerar hela blocket. Under Visa alla aktiva transkriberingar kan du läsa och stjärnmärka upp till tre jobb samtidigt.</p>
+  <h3>Lyssna, klipp och ladda ner</h3>
+  <p>Dra i spelarens reglage för att spola. Välj Klipp ljud där knappen finns. Dra i guldhandtagen och använd deras innerkanter som klippgränser. Dra nedåt medan du håller i ett handtag för att zooma. Provlyssna och välj Ladda ner WAV.</p>
+  <h3>Lokalt och delat</h3>
+  <p>Lokala jobb finns i webbläsaren där de skapades. Dela med redaktionen skickar alltid både ljud och text till servern. Sparade jobb har en spargräns på 24 timmar. Ljud ur livesändningarnas spolbuffert kan försvinna tidigare.</p>
 </section>
 <section id="watch" hidden>
   <h2>Aktiva transkriberingar</h2>
@@ -177,7 +204,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
 <section id="local-form" hidden>
   <h2>Transkribera ljudfiler (lokalt)</h2>
   <p>På iPhone väljer du Dela → Spara i Filer i Röstmemon.</p>
-  <p class="privacy"><strong>Ljudet stannar på din enhet.</strong> Ljud och text skickas aldrig till servern. Du väljer själv om jobbet ska sparas i den här webbläsaren.</p>
+  <p class="privacy"><strong>Ljudet stannar på din enhet.</strong> Du väljer själv om jobbet ska sparas i den här webbläsaren. Om du senare delar jobbet skickas både ljud och text till servern.</p>
   <label for="local-file">Välj ljudfil</label>
   <input id="local-file" type="file" accept="audio/*,.m4a,.mp3,.wav">
   <p>Modellen hämtas första gången. Håll sidan öppen medan ljudet bearbetas.</p>
@@ -186,7 +213,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
   <p id="local-progress" role="status"></p>
 </section>
 <section id="tab-audio" hidden>
-  <h2>Transkribera flikljud (test)</h2>
+  <h2>Annat ljud (via webbläsare)</h2>
   <p>Öppna ljudet i en annan flik i Chrome eller Edge på datorn. Välj fliken och slå på delning av flikens ljud. Första textblocket kan komma efter drygt 30 sekunder.</p>
   <p class="privacy">Flikljud och text sparas i den här webbläsaren i upp till 24 timmar. Om du väljer att dela sparas de i stället på Livetext-servern.</p>
   <div><label><input id="tab-audio-share" type="checkbox"> Dela med redaktionen och spara ljud</label></div>
@@ -260,6 +287,8 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <p id="bookmark-status" role="status" hidden></p>
     <div id="player" aria-label="Ljudspelare" hidden>
       <audio id="audio" controls preload="none"></audio>
+      <label for="position">Spola i ljudet</label>
+      <input id="position" type="range" min="0" max="0" value="0" step="0.1" disabled>
       <div id="transport">
         <button id="back" type="button" disabled>−15 sek</button>
         <button id="forward" type="button" disabled>+15 sek</button>
@@ -273,6 +302,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
       <p><strong id="local-privacy-label">Lokal · bara för dig</strong> · I den här webbläsaren</p>
       <button id="local-copy" type="button">Kopiera all text</button>
       <button id="local-save" type="button">Spara här i 24 timmar</button>
+      <button id="local-share" type="button" hidden>Dela med redaktionen</button>
       <button id="local-delete" type="button" hidden>Radera lokalt jobb</button>
       <p id="local-retention">Sparade jobb rensas när Livetext är öppet efter att tiden gått ut.</p>
       <p id="local-feedback" role="status"></p>
@@ -281,6 +311,12 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <ol id="blocks"></ol>
   </main>
 </div>
+<dialog id="local-share-confirm" aria-labelledby="share-title">
+  <h2 id="share-title">Dela med redaktionen?</h2>
+  <p>Både ljudet och hela transkriberingen skickas till servern och blir tillgängliga för redaktionen i 24 timmar.</p>
+  <button id="local-share-cancel" type="button" autofocus>Avbryt</button>
+  <button id="local-share-submit" type="button">Dela ljud och text</button>
+</dialog>
 <dialog id="sr-clip" aria-labelledby="sr-clip-title">
   <h2 id="sr-clip-title">Klipp ljud</h2>
   <div id="clip-transcript" role="region" aria-label="Blockets transkribering" tabindex="0"></div>
@@ -311,6 +347,11 @@ let viewChannel;
 let viewTitle;
 const svtControls = document.querySelector('#svt-controls');
 const svtUrl = document.querySelector('#svt-url');
+const youtubeControls = document.querySelector('#youtube-controls');
+const youtubeUrl = document.querySelector('#youtube-url');
+const sourceChoices = document.querySelector('#source-choices');
+const activeSource = () => sourceChoices.querySelector(':checked').value;
+const selectedChannel = () => activeSource() === 'sr' ? channel.value : activeSource();
 const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
@@ -328,6 +369,7 @@ const player = document.querySelector('#player');
 const audio = document.querySelector('#audio');
 const playerStatus = document.querySelector('#player-status');
 const back = document.querySelector('#back');
+const positionControl = document.querySelector('#position');
 const forward = document.querySelector('#forward');
 let sourceKey;
 let sourceUrls = [];
@@ -350,9 +392,29 @@ function restoreSound() {
 }
 
 function updateSkipButtons() {
-  back.disabled = forward.disabled = !audio.seekable.length ||
-    requestedTime !== null || seekingToBlock;
+  const ranges = audio.seekable;
+  const disabled = !ranges.length || requestedTime !== null || seekingToBlock;
+  back.disabled = forward.disabled = positionControl.disabled = disabled;
+  if (disabled) return;
+  positionControl.min = ranges.start(0);
+  positionControl.max = ranges.end(ranges.length - 1);
+  positionControl.value = audio.currentTime;
+  positionControl.setAttribute('aria-valuetext', localTime(audio.currentTime - ranges.start(0)));
 }
+
+positionControl.oninput = () => {
+  const ranges = audio.seekable;
+  if (!ranges.length) return;
+  const target = Number(positionControl.value);
+  let nearest = ranges.start(0);
+  for (let index = 0; index < ranges.length; index++) {
+    const candidate = Math.max(ranges.start(index), Math.min(target, ranges.end(index)));
+    if (Math.abs(candidate - target) < Math.abs(nearest - target)) nearest = candidate;
+  }
+  if (localPage) localClipEnd = undefined;
+  audio.currentTime = nearest;
+  positionControl.setAttribute('aria-valuetext', localTime(nearest - ranges.start(0)));
+};
 
 function playbackError(message) {
   canTrackPlayback = false;
@@ -546,6 +608,7 @@ for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'progress
 }
 audio.addEventListener('seeked', () => {
   finishSeek();
+  updateSkipButtons();
   updatePlayingBlock();
 });
 audio.addEventListener('error', () => {
@@ -562,6 +625,7 @@ const localPage = location.pathname === '/transkribera-ljudfil';
 const comparisonPage = location.pathname === '/jamfor-ljudfiler';
 const watchPage = location.pathname === '/bevakning';
 const tabAudioPage = location.pathname === '/flikljud';
+const guidePage = location.pathname === '/sa-gor-du';
 const homeStatus = document.querySelector('#home-status');
 const jobList = document.querySelector('#jobs');
 let catalogLoaded = false;
@@ -804,7 +868,7 @@ const clipButton = (() => {
     link.href = selectedAudio();
     const timestamp = new Date((selection.origin + selection.bounds[0] / selection.rate) * 1000)
       .toISOString().replaceAll(':', '-').slice(0, 19);
-    const name = selection.channel === 'tab-audio' ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
+    const name = selection.channel === 'youtube' ? 'YouTube' : selection.channel === 'tab-audio' ? 'Flikljud-' + selection.id : selection.svt ? 'SVT' : 'SR-' + selection.channel;
     link.download = name + '-' + (selection.relative ? localTime(selection.bounds[0] / selection.rate + selection.origin).replaceAll(':', '-') : timestamp + 'Z') + '.wav';
     link.click();
   };
@@ -833,8 +897,8 @@ const clipButton = (() => {
     length.textContent = '';
     const svt = channel === 'svt-test';
     const localTab = localPage && localJob?.tabRecording;
-    const shared = channel === 'tab-audio' && !localTab;
-    feedback.textContent = (shared || localTab) ? 'Hämtar sparat flikljud …' : 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
+    const shared = hasArchivedAudio(channel) && !localTab;
+    feedback.textContent = (shared || localTab) ? 'Hämtar sparat ljud …' : 'Hämtar ljud från ' + (svt ? 'SVT' : 'SR') + ' …';
     try {
       let origin;
       let data;
@@ -970,10 +1034,10 @@ async function playSvtSentence(job, block, offset) {
   }
 }
 
-function playSavedTab(job, start, offset = 0) {
+function playSavedTab(job, start, offset = 0, label = 'Sparat ljud') {
   svtSentenceRequest?.abort();
   const url = '/tab-audio-wav?' + new URLSearchParams({job, block: start});
-  playSavedAudio(url + (offset ? '#t=' + offset : ''), 'Flikljud · ' + localTime(start + offset));
+  playSavedAudio(url + (offset ? '#t=' + offset : ''), label + ' · ' + localTime(start + offset));
 }
 
 function playSavedAudio(url, label) {
@@ -993,6 +1057,10 @@ function playSavedAudio(url, label) {
   });
 }
 
+function hasArchivedAudio(channel) {
+  return channel === 'tab-audio' || channel === 'youtube';
+}
+
 function sourceKind(channel) {
   if (channel === 'tab-audio') return 'tab';
   if (['p1', 'p3', 'ekot-direkt', 'testkanal'].includes(channel) || channel?.startsWith('p4-')) return 'sr';
@@ -1007,10 +1075,19 @@ function selectOption(list, entry) {
 }
 
 function updateAvailability() {
-  const existing = activeJobs.find(job => job.channel === channel.value);
+  const existing = activeJobs.find(job => job.channel === selectedChannel());
   const full = activeJobs.length >= maxActiveJobs;
 
+  const source = activeSource();
   channel.disabled = !catalogLoaded || starting;
+  for (const control of sourceChoices.querySelectorAll('input')) control.disabled = starting;
+  document.querySelector('#channel-controls').hidden = source !== 'sr';
+  svtControls.hidden = source !== 'svt-test';
+  youtubeControls.hidden = source !== 'youtube';
+  svtUrl.disabled = source !== 'svt-test';
+  youtubeUrl.disabled = source !== 'youtube';
+  document.querySelector('#browser-source').hidden = source !== 'tab-audio';
+  start.hidden = source === 'tab-audio';
   start.textContent = existing ? 'Öppna transkriberingen' : 'Starta';
   start.disabled = channel.disabled ||
     (!existing && full);
@@ -1026,14 +1103,11 @@ async function refreshHome() {
   if (!response.ok) throw new Error('Kunde inte läsa transkriberingarna.');
   const state = await response.json();
   if (!catalogLoaded) {
-    for (const entry of state.channels) selectOption(channel, entry);
+    for (const entry of state.channels) if (sourceKind(entry.key) === 'sr') selectOption(channel, entry);
     const regional = document.createElement('optgroup');
     regional.label = 'P4 Lokalt';
     for (const entry of state.p4) selectOption(regional, entry);
     channel.append(regional);
-    selectOption(channel, {key: 'local-file-test', label: 'Transkribera ljudfiler (lokalt)'});
-    selectOption(channel, {key: 'audio-comparison', label: 'Jämför ljudfiler (test)'});
-    selectOption(channel, {key: 'tab-audio', label: 'Transkribera flikljud (test)'});
     catalogLoaded = true;
   }
   activeJobs = state.jobs.filter(job => job.ended === null);
@@ -1054,7 +1128,7 @@ async function refreshHome() {
       (job.ended === null ? 'Pågår' : clock.format(job.ended * 1000));
     const details = document.createElement('small');
     if (job.local) details.textContent = job.tabRecording ? 'Lokalt flikljud – bara för dig' : 'Lokal · bara för dig';
-    else if (job.channel === 'tab-audio') details.textContent = 'Delat flikljud · ' + job.status;
+    else if (job.channel === 'tab-audio') details.textContent = job.share_key ? job.status : 'Delat webbläsarljud · ' + job.status;
     else if (job.ended !== null) details.textContent = job.status;
     row.append(link, time, details);
     rows.append(row);
@@ -1355,7 +1429,7 @@ function renderTimedSentences(row, block, sentences, state) {
     play(span, sentence) {
       const offset = sentence.offset ?? 0;
       if (localPage) return playLocalBlock({start: span.blockStart, duration: block.duration - offset});
-      if (state.job.channel === 'tab-audio') return playSavedTab(state.job.id, block.start, offset);
+      if (hasArchivedAudio(state.job.channel)) return playSavedTab(state.job.id, block.start, offset);
       if (state.job.channel === 'svt-test') return playSvtSentence(state.job.id, block, offset);
       return playBlock(state.job.channel, state.sources, span.blockStart * 1000);
     },
@@ -1375,7 +1449,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     const sentences = Array.isArray(block.sentences) ? block.sentences : block.sentences ? JSON.parse(block.sentences) : [];
     const existing = displayed.get(block.start);
     if (existing) {
-      if (state.job?.channel === 'tab-audio' && !existing.sentences) {
+      if (hasArchivedAudio(state.job?.channel) && !existing.sentences) {
         if (sentences.length) renderTimedSentences(existing, block, sentences, state);
         else updateSharedBlockTranscript(existing, block);
       }
@@ -1389,12 +1463,12 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     }
     const date = new Date(block.start * 1000);
     const row = document.createElement('li');
-    const play = document.createElement(state.episode_url ? 'a' : 'button');
+    const play = document.createElement(state.episode_url && !hasArchivedAudio(state.job?.channel) ? 'a' : 'button');
     if (localPage) {
       play.type = 'button';
       play.textContent = '▶ Lyssna · ' + localTime(block.start) + '–' + localTime(Math.ceil(block.start + block.duration));
       play.onclick = () => playLocalBlock(block);
-    } else if (state.job.channel === 'tab-audio') {
+    } else if (hasArchivedAudio(state.job.channel)) {
       play.type = 'button';
       play.textContent = '▶ Lyssna · ' + localTime(block.start);
       play.onclick = () => playSavedTab(state.job.id, block.start);
@@ -1427,7 +1501,7 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     star.onclick = () => changeBookmark(row);
     showBookmark(row, Boolean(block.bookmarked));
     actions.append(play);
-    if (!localPage && (state.job.channel === 'tab-audio' || Number.isFinite(block.audio_start) || state.job.svt_recording ||
+    if (!localPage && (hasArchivedAudio(state.job.channel) || Number.isFinite(block.audio_start) || state.job.svt_recording ||
         (!state.episode_url && state.sources.length && state.job.channel !== 'testkanal'))) {
       actions.append(clipButton(state.job.id, block.start, state.job.channel,
         row, block.audio_start, block.duration));
@@ -1441,8 +1515,8 @@ function renderJobBlocks(state, version = bookmarkVersion) {
     } else if (sentences.length) {
       renderTimedSentences(row, block, sentences, state);
     } else {
-      const text = document.createElement(state.job?.channel === 'tab-audio' ? 'div' : 'p');
-      text.textContent = state.job?.channel === 'tab-audio'
+      const text = document.createElement(hasArchivedAudio(state.job?.channel) ? 'div' : 'p');
+      text.textContent = hasArchivedAudio(state.job?.channel)
         ? sharedBlockTranscript(block)
         : block.transcript || (block.pendingTranscript ? 'Ljud sparat. Text saknas ännu.' : 'Inget tal identifierades i blocket.');
       row.transcript = text;
@@ -1469,24 +1543,13 @@ async function poll() {
   if (again) setTimeout(poll, jobId ? jobPollDelay : 3000);
 }
 
-channel.onchange = () => {
-  const path = {
-    'local-file-test': '/transkribera-ljudfil',
-    'audio-comparison': '/jamfor-ljudfiler',
-    'tab-audio': '/flikljud',
-  }[channel.value];
-  if (path) {
-    channel.selectedIndex = 0;
-    location.assign(path);
-    return;
-  }
-  svtControls.hidden = channel.value !== 'svt-test';
+channel.onchange = sourceChoices.onchange = () => {
   homeStatus.textContent = '';
   updateAvailability();
 };
 document.querySelector('#new-job').onsubmit = async event => {
   event.preventDefault();
-  const existing = activeJobs.find(job => job.channel === channel.value);
+  const existing = activeJobs.find(job => job.channel === selectedChannel());
   if (existing) {
     location.assign('/?job=' + existing.id);
     return;
@@ -1495,10 +1558,12 @@ document.querySelector('#new-job').onsubmit = async event => {
   homeStatus.textContent = '';
   updateAvailability();
   try {
-    const query = new URLSearchParams({channel: channel.value});
-    if (channel.value === 'svt-test') {
+    const query = new URLSearchParams({channel: selectedChannel()});
+    if (selectedChannel() === 'svt-test') {
       query.set('url', svtUrl.value.trim());
       query.set('mode', document.querySelector('#svt-mode').value);
+    } else if (selectedChannel() === 'youtube') {
+      query.set('url', youtubeUrl.value.trim());
     }
     const response = await fetch('/start?' + query, {
       method: 'POST', headers: {'X-Livetext': '1'},
@@ -1524,13 +1589,14 @@ stop.onclick = async () => {
     stop.disabled = false;
   }
 };
-document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage;
+document.querySelector('#home').hidden = Boolean(jobId) || localPage || comparisonPage || watchPage || tabAudioPage || guidePage;
 document.querySelector('#site-byline').hidden = document.querySelector('#home').hidden;
 document.body.classList.toggle('local-file-page', localPage);
 document.body.classList.toggle('tab-file-page', tabAudioPage);
-document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage;
+document.querySelector('#home-link').hidden = !jobId && !localPage && !comparisonPage && !watchPage && !tabAudioPage && !guidePage;
 document.querySelector('#layout').hidden = !jobId;
-if (localPage) initLocalTranscription();
+if (guidePage) document.querySelector('#guide').hidden = false;
+else if (localPage) initLocalTranscription();
 else if (comparisonPage || watchPage || tabAudioPage) {
   const script = document.createElement('script');
   script.src = watchPage ? '/watch.js' : tabAudioPage ? '/tab-audio.js' : '/audio-comparison.js';
