@@ -63,6 +63,11 @@ small { display: block; }
 #new-job, #jobs li { border: 1px solid #aaa; border-radius: .9rem; padding: 1rem; }
 #jobs { display: grid; gap: .6rem; }
 #jobs li { position: relative; }
+.job-row-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .45rem .8rem; }
+.job-source { flex: none; font-size: .75rem; background: #ffffffa6; color: #242424; border: 1px solid #0002; border-radius: .35rem; padding: 0 .4rem; }
+#jobs li.video-job { background: #f9e9ee; color: #35252a; }
+.about-livetext { margin-top: 1.5rem; border: 1px solid #aaa; border-radius: .8rem; padding: 1rem; }
+.about-livetext h3 { margin-top: 0; }
 #jobs li a { font-weight: 650; }
 #jobs li a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 #jobs li small { margin-top: .2rem; }
@@ -165,7 +170,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
       <label><input type="radio" name="source" value="sr" checked> SR-kanaler</label>
       <label><input type="radio" name="source" value="svt-test"> SVT Play</label>
       <label><input type="radio" name="source" value="youtube"> YouTube</label>
-      <label><input type="radio" name="source" value="tab-audio"> Annat ljud (via webbläsare)</label>
+      <label><input type="radio" name="source" value="tab-audio"> Annat ljud (via webbläsare) <span>(endast dator)</span></label>
     </div>
     <div id="channel-controls">
       <label for="channel">SR-kanal</label>
@@ -190,6 +195,7 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
       </select>
     </div>
     <a id="browser-source" href="/flikljud" hidden>Välj webbläsarflik</a>
+    <p id="browser-mobile-hint" hidden>Att dela ljudet från en webbläsarflik kräver en dator. På mobilen kan du starta SR, SVT Play och YouTube direkt från Livetext.</p>
     <button id="start" type="submit" disabled>Transkribera</button>
     <p><a href="/transkribera-ljudfil">Transkribera lokal ljudfil</a> · <a href="/diktering">Diktering (beta)</a> · <a href="/jamfor-ljudfiler">Jämför ljudfiler (beta)</a></p>
     <small id="slots"></small>
@@ -216,20 +222,31 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <dd>Välj en ljudfil på datorn. På iPhone kan du först spara ett röstmemo i Filer. Tryck sedan på <strong>Transkribera</strong>.</dd>
     <dt><strong>Diktering (beta)</strong></dt>
     <dd>Tryck på <strong>Börja diktera</strong> och tillåt mikrofonen. Texten fylls på ungefär var 30:e sekund plus bearbetningstid. Tryck på <strong>Stopp</strong> för att få med slutet och kopiera sedan texten.</dd>
-    <dt><strong>Annat ljud (via webbläsare)</strong></dt>
+    <dt><strong>Annat ljud (via webbläsare), endast dator</strong></dt>
     <dd>Öppna ljudkällan i en webbläsarflik, välj den via <strong>Välj flik</strong> i Livetext och se till att flikens ljud delas.</dd>
   </dl>
   <h3>Hitta och stjärnmärk ett citat</h3>
   <p>Dubbelklicka eller dubbeltryck på en mening. Stjärnan vid blocket markerar hela blocket. Under Visa alla aktiva transkriberingar kan du läsa och stjärnmärka upp till tre jobb samtidigt.</p>
+  <p>Stjärnmarkeringar i delade jobb syns för alla som har tillgång till jobbet. I lokala jobb syns de bara i den webbläsare där jobbet sparades.</p>
   <h3>Lyssna, klipp och ladda ner</h3>
   <p>Dra i spelarens reglage för att spola. Välj Klipp ljud där knappen finns. Dra i guldhandtagen och använd deras innerkanter som klippgränser. Dra nedåt medan du håller i ett handtag för att zooma. Provlyssna och välj Ladda ner WAV.</p>
   <h3>Lokalt och delat</h3>
-  <p>Lokala jobb finns i webbläsaren där de skapades. Dela med redaktionen skickar alltid både ljud och text till servern. Sparade jobb har en spargräns på 24 timmar. Ljud ur livesändningarnas spolbuffert kan försvinna tidigare.</p>
+  <p>Lokala jobb finns i webbläsaren där de skapades. Dela med redaktionen skickar alltid både ljud och text till servern. Sparade jobb har en spargräns på 24 timmar. För livesändningar där ljudet hämtas från källan kan du bara lyssna på och klippa det ljud som fortfarande går att spola tillbaka till.</p>
+  <h3>Färger på startsidan</h3>
+  <p>Grått är SR, grönt är delat webbläsarljud, blått är jobb sparade i din webbläsare och rosa är SVT Play och YouTube. En röd ram visar att transkriberingen pågår.</p>
+  <section class="about-livetext" aria-labelledby="about-livetext-heading">
+    <h3 id="about-livetext-heading">Om Livetext</h3>
+    <p>Utvecklad av Daniel Wåckner med stöd av Codex. Livetext började med att göra SR:s livesändningar sökbara som text och har vuxit till att omfatta fler ljudkällor.</p>
+    <p>KB-Whisper används för svenska. För engelska använder YouTube-jobb Whisper base.en på servern, medan lokala funktioner använder Whisper Base i webbläsaren.</p>
+    <p>Delad text sparas på servern. Servern sparar även ljud från YouTube, delat webbläsarljud och lokala jobb som du väljer att dela. Ljudet från SR och SVT hämtas från källan vid uppspelning. Lokal diktering bearbetas i webbläsaren och sparas inte automatiskt.</p>
+    <p><a href="https://github.com/wglitch/Livetext/issues">Ge feedback på GitHub</a>.</p>
+  </section>
 </section>
 <section id="watch" hidden>
   <h2>Aktiva transkriberingar</h2>
   <nav id="watch-jump" aria-label="Pågående sändningar"></nav>
   <p id="watch-status" role="status">Hämtar pågående sändningar …</p>
+  <div id="watch-ended" role="status"></div>
   <div id="watch-panels"></div>
   <div id="watch-player"></div>
 </section>
@@ -359,6 +376,12 @@ body.recording::after { content: ''; position: fixed; inset: 0; z-index: 20; bor
     <ol id="blocks"></ol>
   </main>
 </div>
+<dialog id="stop-shared-confirm" aria-labelledby="stop-shared-title" aria-describedby="stop-shared-message">
+  <h2 id="stop-shared-title">Stoppa för alla?</h2>
+  <p id="stop-shared-message"></p>
+  <button id="stop-shared-cancel" type="button" autofocus>Fortsätt transkribera</button>
+  <button id="stop-shared-submit" type="button">Stoppa för alla</button>
+</dialog>
 <dialog id="local-share-confirm" aria-labelledby="share-title">
   <h2 id="share-title">Dela med redaktionen?</h2>
   <p>Både ljudet och hela transkriberingen skickas till servern och blir tillgängliga för redaktionen i 24 timmar.</p>
@@ -403,6 +426,24 @@ const selectedChannel = () => activeSource() === 'sr' ? channel.value : activeSo
 const heading = document.querySelector('#heading');
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
+const stopDialog = document.querySelector('#stop-shared-confirm');
+document.querySelector('#stop-shared-cancel').onclick = () => stopDialog.close('cancel');
+document.querySelector('#stop-shared-submit').onclick = () => stopDialog.close('stop');
+
+function confirmSharedStop(title) {
+  if (stopDialog.open) return Promise.resolve(false);
+  stopDialog.returnValue = '';
+  document.querySelector('#stop-shared-message').textContent =
+    'Vill du stoppa transkriberingen av ' + title + ' för alla som följer den?';
+  stopDialog.showModal();
+  return new Promise(resolve => {
+    stopDialog.addEventListener('close', () => resolve(stopDialog.returnValue === 'stop'), {once: true});
+  });
+}
+
+const mobileTabAudio = navigator.userAgentData?.mobile ||
+  /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const blocks = document.querySelector('#blocks');
 const displayed = new Map();
 const previousStar = document.querySelector('#previous-star');
@@ -1146,7 +1187,8 @@ function updateAvailability() {
   youtubeControls.hidden = source !== 'youtube';
   svtUrl.disabled = source !== 'svt-test';
   youtubeUrl.disabled = source !== 'youtube';
-  document.querySelector('#browser-source').hidden = source !== 'tab-audio';
+  document.querySelector('#browser-source').hidden = source !== 'tab-audio' || mobileTabAudio;
+  document.querySelector('#browser-mobile-hint').hidden = source !== 'tab-audio' || !mobileTabAudio;
   start.hidden = source === 'tab-audio';
   start.textContent = existing ? 'Öppna transkriberingen' : 'Transkribera';
   start.disabled = channel.disabled ||
@@ -1179,7 +1221,8 @@ async function refreshHome() {
     const row = document.createElement('li');
     const link = document.createElement('a');
     link.href = job.local ? '/transkribera-ljudfil#local=' + encodeURIComponent(job.id) : '/?job=' + job.id;
-    const kind = job.local ? 'local' : sourceKind(job.channel);
+    const videoLabel = {'svt-test': 'SVT Play', youtube: 'YouTube'}[job.channel];
+    const kind = job.local ? 'local' : videoLabel ? 'video' : sourceKind(job.channel);
     if (kind) row.classList.add(kind + '-job');
     row.classList.toggle('active-job', job.ended === null);
     const title = job.tabRecording || job.channel === 'tab-audio' ? browserAudioTitle(job.title) : job.title;
@@ -1191,7 +1234,17 @@ async function refreshHome() {
     if (job.local) details.textContent = job.tabRecording ? 'Lokalt webbläsarljud – bara för dig' : 'Lokal · bara för dig';
     else if (job.channel === 'tab-audio') details.textContent = job.share_key ? job.status : 'Delat webbläsarljud · ' + job.status;
     else if (job.ended !== null) details.textContent = job.status;
-    row.append(link, time, details);
+    const heading = document.createElement('div');
+    heading.className = 'job-row-heading';
+    heading.append(link);
+    const label = {local: 'Lokalt ljud', sr: 'SR', tab: 'Webbläsarljud', video: videoLabel}[kind];
+    if (label) {
+      const badge = document.createElement('span');
+      badge.className = 'job-source';
+      badge.textContent = job.share_key ? 'Delat lokalt ljud' : label;
+      heading.append(badge);
+    }
+    row.append(heading, time, details);
     rows.append(row);
   }
   // Update the list only when a job changed, so focus stays on its link.
@@ -1643,6 +1696,7 @@ document.querySelector('#new-job').onsubmit = async event => {
   }
 };
 stop.onclick = async () => {
+  if (!await confirmSharedStop(viewTitle) || stop.hidden || stop.disabled) return;
   stop.disabled = true;
   try {
     const response = await fetch('/stop?job=' + encodeURIComponent(jobId), {

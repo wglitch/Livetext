@@ -20,7 +20,7 @@ function initTabAudio() {
   const copy = get('copy');
   const text = get('text');
   const Context = window.AudioContext;
-  const supported = window.isSecureContext && Boolean(navigator.mediaDevices?.getDisplayMedia && Context && window.AudioWorkletNode);
+  const supported = !mobileTabAudio && window.isSecureContext && Boolean(navigator.mediaDevices?.getDisplayMedia && Context && window.AudioWorkletNode);
   let session;
 
   function updateSharingMode() {
@@ -462,7 +462,12 @@ function initTabAudio() {
     }
   };
 
-  stop.onclick = () => { if (session) stopCapture(session, 'Delningen har avslutats.'); };
+  stop.onclick = async () => {
+    const run = session;
+    if (!run) return;
+    if (run.shared && !await confirmSharedStop(title.value.trim() || 'Ljud från webbläsare')) return;
+    stopCapture(run, 'Delningen har avslutats.');
+  };
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text.value);
@@ -475,7 +480,8 @@ function initTabAudio() {
   };
   window.addEventListener('pagehide', () => { if (session) finish(session, undefined, true); });
   start.disabled = !supported;
-  if (!supported) status.textContent = 'Flikdelning kräver en kompatibel webbläsare på datorn och en HTTPS-adress eller localhost.';
+  if (mobileTabAudio) status.textContent = 'Delning av ljud från en webbläsarflik kräver en dator. På mobilen kan du starta SR, SVT Play och YouTube direkt från Livetext.';
+  else if (!supported) status.textContent = 'Flikdelning kräver en kompatibel webbläsare på datorn och en HTTPS-adress eller localhost.';
   section.hidden = false;
 }
 

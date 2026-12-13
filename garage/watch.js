@@ -4,6 +4,7 @@ function initWatch() {
   const navigation = document.querySelector('#watch-jump');
   const message = document.querySelector('#watch-status');
   const frames = new Map();
+  const ended = document.querySelector('#watch-ended');
   let selectedJob;
   let navigationKey;
 
@@ -209,6 +210,13 @@ function initWatch() {
       const active = new Set(jobs.map(job => job.id));
       for (const [id, frame] of frames) {
         if (active.has(id)) continue;
+        const notice = document.createElement('p');
+        const link = document.createElement('a');
+        link.href = '/?job=' + id;
+        link.textContent = 'Öppna transkriberingen';
+        notice.append('Transkriberingen av ' + frame.title.textContent + ' har avslutats. ', link);
+        ended.prepend(notice);
+        while (ended.childElementCount > 3) ended.lastElementChild.remove();
         frame.panel.remove();
         frames.delete(id);
         if (selectedJob === id) {

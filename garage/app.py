@@ -244,7 +244,7 @@ def clip_window(parts, block, block_duration=BLOCK_SECONDS):
     first, last = max(ranges, key=lambda span: min(span[1], block_end) - max(span[0], block),
                       default=(block, block))
     if min(last, block_end) - max(first, block) < 0.5:
-        raise UnusableBlock("Blocket ligger utanför spolbufferten")
+        raise UnusableBlock("Det går inte längre att spola tillbaka till blocket.")
     return max(first, block - 10), min(last, block_end + 10)
 
 
@@ -280,7 +280,7 @@ def sr_clip(channel, start, duration, window_block=None):
             logging.warning("Kunde inte hämta SR-klipp (%s): %s", channel, type(error).__name__)
             continue
         return (wav, start) if window_block is not None else wav
-    raise UnusableBlock("Det valda ljudet finns inte i SR:s tillgängliga spolbuffert. Prova ett nyare eller kortare klipp.")
+    raise UnusableBlock("Det går inte att spola tillbaka till det valda ljudet hos SR. Prova ett nyare eller kortare klipp.")
 
 
 def end_shared_tab(db, token, message):
@@ -1004,8 +1004,6 @@ class Handler(BaseHTTPRequestHandler):
                 primary = next((job_id for job_id, job in active_jobs.items() if not job.stop.is_set() and job.channel != TAB_CHANNEL), None)
                 payload = []
                 for job_id, job in active_jobs.items():
-                    if job.stop.is_set():
-                        continue
                     entry = db.execute("SELECT title, episode_url, svt_recording FROM jobs WHERE id = ?", (job_id,)).fetchone()
                     if entry is None:
                         continue
@@ -1394,7 +1392,7 @@ class Handler(BaseHTTPRequestHandler):
                         wav = clip_wav(parts, audio_start, audio_end - audio_start)
                 except Exception as error:
                     logging.warning("Kunde inte hämta SVT-klipp: %s", type(error).__name__)
-                    message = "Kunde inte hämta ljudet från SVT-avsnittet." if recording else "Ljudet går inte längre att hämta ur SVT:s spolbuffert."
+                    message = "Kunde inte hämta ljudet från SVT-avsnittet." if recording else "Det går inte längre att spola tillbaka till det här ljudet hos SVT."
                     raise UnusableBlock(message) from error
             elif window:
                 wav, audio_start = sr_clip(row[0], block, BLOCK_SECONDS, window_block=block)
